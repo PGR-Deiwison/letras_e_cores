@@ -411,12 +411,13 @@
         
         <div class="main-content">
             <div class="nav-tabs">
-                <button class="active" onclick="mostrarAba('professores')">👨‍🏫 Professores</button>
-                <button onclick="mostrarAba('alunos')">👥 Alunos</button>
-                <button onclick="mostrarAba('series')">📚 Turmas</button>
-                <button onclick="mostrarAba('disciplinas')">📖 Disciplinas</button>
-                <button onclick="mostrarAba('secretaria')">📄 Secretaria</button>
-                <button onclick="mostrarAba('arquivo-morto')">🗂️ Arquivo Morto</button>
+                <button class="active" data-aba="professores" onclick="mostrarAba('professores')">👨‍🏫 Professores</button>
+                <button data-aba="alunos" onclick="mostrarAba('alunos')">👥 Alunos</button>
+                <button data-aba="series" onclick="mostrarAba('series')">📚 Turmas</button>
+                <button data-aba="disciplinas" onclick="mostrarAba('disciplinas')">📖 Disciplinas</button>
+                <button data-aba="secretaria" onclick="mostrarAba('secretaria')">📄 Secretaria</button>
+                <button data-aba="usuarios" onclick="mostrarAba('usuarios')">🔐 Usuários</button>
+                <button data-aba="arquivo-morto" onclick="mostrarAba('arquivo-morto')">🗂️ Arquivo Morto</button>
             </div>
             
             <!-- ABA: PROFESSORES -->
@@ -584,13 +585,36 @@
                             </div>
                             <div class="form-group">
                                 <label>Ano Letivo *</label>
-                                <input type="number" id="serie-ano" value="2026" required>
+                                <select id="serie-ano-letivo" required></select>
+                            </div>
+                            <div class="form-group">
+                                <label>Nível (série) *</label>
+                                <select id="serie-nivel" required></select>
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Turno</label>
+                                <select id="serie-turno">
+                                    <option value="">Não informado</option>
+                                    <option value="manha">Manhã</option>
+                                    <option value="tarde">Tarde</option>
+                                    <option value="integral">Integral</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label>Sala</label>
+                                <input type="text" id="serie-sala" maxlength="50">
+                            </div>
+                            <div class="form-group">
+                                <label>Vagas</label>
+                                <input type="number" id="serie-vagas" min="1" placeholder="Sem limite">
                             </div>
                         </div>
                         
                         <div class="form-group">
                             <label>Descrição</label>
-                            <textarea id="serie-descricao" placeholder="Turno, observações..."></textarea>
+                            <textarea id="serie-descricao" placeholder="Observações..."></textarea>
                         </div>
                         
                         <button type="submit" class="btn btn-primary">Criar Turma</button>
@@ -699,6 +723,48 @@
                 <div id="documento-preview"></div>
             </div>
             
+            <!-- ABA: USUÁRIOS (somente administrador) -->
+            <div id="usuarios" class="tab-pane">
+                <div class="form-section">
+                    <h3>Cadastrar Usuário Administrativo</h3>
+                    <p style="color: #666; margin-bottom: 15px;">
+                        <strong>Secretaria:</strong> cadastros (alunos, professores, turmas, disciplinas), documentos e arquivo morto.<br>
+                        <strong>Coordenação:</strong> parte pedagógica (notas, faltas, atividades, boletins e histórico).
+                    </p>
+                    <form id="form-usuario" onsubmit="criarUsuarioAdmin(event)">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Nome *</label>
+                                <input type="text" id="usr-nome" required maxlength="150">
+                            </div>
+                            <div class="form-group">
+                                <label>Email *</label>
+                                <input type="email" id="usr-email" required maxlength="150">
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Senha * (mínimo 8 caracteres)</label>
+                                <input type="password" id="usr-senha" required minlength="8" autocomplete="new-password">
+                            </div>
+                            <div class="form-group">
+                                <label>Perfil *</label>
+                                <select id="usr-papel" required>
+                                    <option value="secretaria">Secretaria</option>
+                                    <option value="coordenador">Coordenação</option>
+                                    <option value="administrador">Administrador</option>
+                                </select>
+                            </div>
+                        </div>
+                        <button type="submit" class="btn btn-primary">Cadastrar Usuário</button>
+                    </form>
+                </div>
+                <div class="form-section">
+                    <h3>Usuários Cadastrados</h3>
+                    <div id="lista-usuarios" style="margin-top: 20px;"><p style="color: #999;">Carregando...</p></div>
+                </div>
+            </div>
+
             <!-- ABA: ARQUIVO MORTO -->
             <div id="arquivo-morto" class="tab-pane">
                 <h3>📂 Arquivo Morto - Dados Deletados</h3>
@@ -757,28 +823,127 @@
             });
         }
         
+        // Perfis administrativos e as abas que cada um enxerga
+        const ABAS_POR_PAPEL = {
+            administrador: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'rematricula', 'ficha', 'secretaria', 'usuarios', 'arquivo-morto'],
+            secretaria: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'rematricula', 'ficha', 'secretaria', 'arquivo-morto'],
+            coordenador: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'ficha', 'secretaria']
+        };
+        const ROTULO_PAPEL = { administrador: 'Administrador', secretaria: 'Secretaria', coordenador: 'Coordenação' };
+
+        function escaparHtml(valor) {
+            const div = document.createElement('div');
+            div.textContent = valor == null ? '' : String(valor);
+            return div.innerHTML;
+        }
+
+        let PAPEL_ATUAL = null;
+
+        // Mostra só as abas permitidas ao perfil (chamada de novo quando abas são injetadas por escolar.js)
+        function aplicarAbasPermitidas() {
+            const permitidas = ABAS_POR_PAPEL[PAPEL_ATUAL] || [];
+            document.querySelectorAll('.main-content > .nav-tabs > button[data-aba]').forEach(botao => {
+                botao.style.display = permitidas.includes(botao.dataset.aba) ? '' : 'none';
+            });
+        }
+
         // Verificar autenticação
         function verificarAutenticacao() {
-            // Verificar se há token JWT armazenado
             const token = localStorage.getItem('access_token');
             const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
+            const papel = userData.administrador === 'sim' && !userData.tipo ? 'administrador' : userData.tipo;
             
-            console.log('Token:', token ? 'Presente' : 'Ausente');
-            console.log('UserData:', userData);
-            console.log('Tipo de usuário:', userData.tipo);
-            
-            if (!token || (userData.tipo !== 'administrador' && userData.administrador !== 'sim')) {
-                alert('Acesso negado! Apenas administradores podem acessar.');
+            if (!token || !ABAS_POR_PAPEL[papel]) {
+                alert('Acesso negado! Apenas usuários administrativos podem acessar.');
                 window.location.href = 'login.html';
                 return;
             }
             
-            document.getElementById('nome-admin').textContent = userData.nome || 'Administrador';
+            document.getElementById('nome-admin').textContent =
+                `${userData.nome || ''}${userData.nome === ROTULO_PAPEL[papel] ? '' : ' (' + ROTULO_PAPEL[papel] + ')'}`;
+            
+            PAPEL_ATUAL = papel;
+            aplicarAbasPermitidas();
+            if (papel === 'coordenador') {
+                // Cadastros de pessoas são da secretaria; a coordenação só consulta
+                ['form-professor', 'form-aluno'].forEach(id => {
+                    const form = document.getElementById(id);
+                    if (form && form.closest('.form-section')) form.closest('.form-section').style.display = 'none';
+                });
+            }
         }
         
-        function logout() {
+        async function logout() {
+            try {
+                await fetchComToken(`${API_URL}/logout`, { method: 'POST' });
+            } catch (e) { /* encerra a sessão local mesmo sem conexão */ }
             localStorage.clear();
             window.location.href = 'index.html';
+        }
+        
+        // ===== USUÁRIOS ADMINISTRATIVOS (somente administrador) =====
+        
+        async function carregarUsuarios() {
+            const alvo = document.getElementById('lista-usuarios');
+            const response = await fetchComToken(`${API_URL}/usuarios`);
+            if (!response.ok) {
+                alvo.innerHTML = '<p style="color: #999;">Não foi possível carregar os usuários</p>';
+                return;
+            }
+            const usuarios = await response.json();
+            const meuId = JSON.parse(localStorage.getItem('user_data') || '{}').id;
+            const linhas = usuarios.map(u => `<tr>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(u.nome)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(u.email)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(ROTULO_PAPEL[u.papel] || u.papel)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${u.ativo ? 'Ativo' : 'Desativado'}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${u.id === meuId ? '<em>(você)</em>' : `
+                    <button class="btn btn-secondary" style="padding: 5px 10px;" onclick="alternarUsuario(${u.id}, ${!u.ativo})">${u.ativo ? 'Desativar' : 'Ativar'}</button>
+                    <button class="btn btn-danger" style="padding: 5px 10px;" onclick="excluirUsuarioAdmin(${u.id})">Excluir</button>`}
+                </td></tr>`).join('');
+            alvo.innerHTML = `<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;">
+                <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Nome</th>
+                <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Email</th>
+                <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Perfil</th>
+                <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Situação</th>
+                <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Ações</th></tr></thead><tbody>${linhas}</tbody></table>`;
+        }
+        
+        async function criarUsuarioAdmin(evento) {
+            evento.preventDefault();
+            const response = await fetchComToken(`${API_URL}/usuarios`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    nome: document.getElementById('usr-nome').value.trim(),
+                    email: document.getElementById('usr-email').value.trim(),
+                    senha: document.getElementById('usr-senha').value,
+                    papel: document.getElementById('usr-papel').value
+                })
+            });
+            const resultado = await response.json();
+            if (response.ok) {
+                alert('✅ ' + resultado.mensagem);
+                document.getElementById('form-usuario').reset();
+                carregarUsuarios();
+            } else {
+                alert('❌ ' + (resultado.erro || 'Erro ao cadastrar usuário'));
+            }
+        }
+        
+        async function alternarUsuario(id, ativo) {
+            const response = await fetchComToken(`${API_URL}/usuarios/${id}`, {
+                method: 'PUT',
+                body: JSON.stringify({ ativo })
+            });
+            if (!response.ok) alert('❌ ' + ((await response.json()).erro || 'Erro ao atualizar usuário'));
+            carregarUsuarios();
+        }
+        
+        async function excluirUsuarioAdmin(id) {
+            if (!confirm('Excluir este usuário definitivamente?')) return;
+            const response = await fetchComToken(`${API_URL}/usuarios/${id}`, { method: 'DELETE' });
+            if (!response.ok) alert('❌ ' + ((await response.json()).erro || 'Erro ao excluir usuário'));
+            carregarUsuarios();
         }
         
         // Função para máscarar CPF (XXX.XXX.XXX-XX)
@@ -867,7 +1032,7 @@
                     resultados.alunos.forEach(aluno => {
                         html += `<tr style="cursor: pointer; hover: background: #f5f5f5;" onclick="abrirDetalhesAluno(${aluno.id})">
                             <td style="padding: 12px; border: 1px solid #ddd;">
-                                <img src="${aluno.foto ? `http://localhost:5000/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"%3E%3Crect fill=\"%23ddd\" width=\"100\" height=\"100\"/%3E%3C/svg%3E'}" alt="Foto" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 10px;">
+                                <img src="${aluno.foto ? `/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"%3E%3Crect fill=\"%23ddd\" width=\"100\" height=\"100\"/%3E%3C/svg%3E'}" alt="Foto" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 10px;">
                                 <strong style="color: var(--cor-primaria); cursor: pointer; text-decoration: underline;">${aluno.nome}</strong>
                                 <br><small style="color: #666;">Matrícula: ${aluno.matricula}</small>
                             </td>
@@ -1153,6 +1318,10 @@
             if (aba === 'alunos') carregarAlunos();
             if (aba === 'series') carregarSeries();
             if (aba === 'disciplinas') carregarDisciplinas();
+            if (aba === 'usuarios') carregarUsuarios();
+            if (aba === 'ano-letivo') carregarAnoLetivo();
+            if (aba === 'rematricula') carregarRematricula();
+            if (aba === 'ficha') carregarFicha();
             if (aba === 'arquivo-morto') carregarArquivoMorto();
         }
         
@@ -1263,6 +1432,27 @@
                         <div class="form-group">
                             <label>Ano</label>
                             <input type="number" id="edit-ano" class="form-input">
+                        </div>
+                        <div class="form-group">
+                            <label>Nível</label>
+                            <select id="edit-nivel" class="form-input"></select>
+                        </div>
+                        <div class="form-group">
+                            <label>Turno</label>
+                            <select id="edit-turno" class="form-input">
+                                <option value="">Não informado</option>
+                                <option value="manha">Manhã</option>
+                                <option value="tarde">Tarde</option>
+                                <option value="integral">Integral</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Sala</label>
+                            <input type="text" id="edit-sala" class="form-input">
+                        </div>
+                        <div class="form-group">
+                            <label>Vagas</label>
+                            <input type="number" id="edit-vagas" class="form-input" min="1">
                         </div>
                         <div class="form-group">
                             <label>Descrição</label>
@@ -1388,8 +1578,9 @@
                         console.log('Séries disponíveis:', allSeries);
                         console.log('Série atual do aluno:', item.serie_id);
                         
+                        const turmaAtual = allSeries.find(s => s.id === item.serie_id);
                         let selectHtml = '<option value="">Manter turma atual</option>';
-                        allSeries.forEach(serie => {
+                        allSeries.filter(s => !turmaAtual || s.ano_letivo_id === turmaAtual.ano_letivo_id).forEach(serie => {
                             selectHtml += `<option value="${serie.id}">${serie.nome}</option>`;
                         });
                         
@@ -1439,6 +1630,12 @@
                 }
                 if (document.getElementById('edit-descricao')) {
                     document.getElementById('edit-descricao').value = item.descricao || '';
+                }
+                if (tipo === 'Turma') {
+                    preencherSelectNiveis(document.getElementById('edit-nivel'), item.nivel_id, 'Sem nível');
+                    document.getElementById('edit-turno').value = item.turno || '';
+                    document.getElementById('edit-sala').value = item.sala || '';
+                    document.getElementById('edit-vagas').value = item.vagas || '';
                 }
             } catch (error) {
                 console.error('Erro ao carregar dados:', error);
@@ -1492,6 +1689,10 @@
                     dados = {
                         nome: document.getElementById('edit-nome').value,
                         ano: parseInt(document.getElementById('edit-ano').value),
+                        nivel_id: document.getElementById('edit-nivel').value || null,
+                        turno: document.getElementById('edit-turno').value,
+                        sala: document.getElementById('edit-sala').value,
+                        vagas: document.getElementById('edit-vagas').value || null,
                         descricao: document.getElementById('edit-descricao').value
                     };
                     break;
@@ -1669,28 +1870,29 @@
                 const data = await response.json();
                 
                 // Preencher select de séries
+                const abertas = data.filter(serie => serie.ano_letivo_status !== 'encerrado');
                 const selectSeries = document.getElementById('select-series');
                 let html = '';
-                data.forEach(serie => {
-                    html += `<label><input type="checkbox" value="${serie.id}" name="series"> ${serie.nome} (${serie.ano})</label>`;
+                abertas.forEach(serie => {
+                    html += `<label><input type="checkbox" value="${serie.id}" name="series"> ${escaparHtml(serie.nome)} (${serie.ano})</label>`;
                 });
                 selectSeries.innerHTML = html || '<p style="color:#999;">Nenhuma turma cadastrada</p>';
                 
                 // Selects de alunos
                 const selectAluno = document.getElementById('aluno-serie');
                 let optionsHtml = '<option value="">Selecione uma turma</option>';
-                data.forEach(serie => {
-                    optionsHtml += `<option value="${serie.id}">${serie.nome} (${serie.ano})</option>`;
+                abertas.forEach(serie => {
+                    optionsHtml += `<option value="${serie.id}">${escaparHtml(serie.nome)} (${serie.ano})</option>`;
                 });
                 selectAluno.innerHTML = optionsHtml;
                 
                 // Atualizar estatística
-                document.getElementById('stat-series').textContent = data.length;
+                document.getElementById('stat-series').textContent = abertas.length;
                 
                 // Listar séries
-                let tableHtml = '<table><thead><tr><th>Turma</th><th>Ano</th><th>Descrição</th><th>Ações</th></tr></thead><tbody>';
+                let tableHtml = '<table><thead><tr><th>Turma</th><th>Ano letivo</th><th>Nível</th><th>Turno</th><th>Sala</th><th>Ocupação</th><th>Ações</th></tr></thead><tbody>';
                 data.forEach(serie => {
-                    tableHtml += `<tr><td>${serie.nome}</td><td>${serie.ano}</td><td>${serie.descricao || '-'}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Turma', ${serie.id}, '${serie.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirSerie(${serie.id}, '${serie.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    tableHtml += `<tr><td>${escaparHtml(serie.nome)}</td><td>${serie.ano} <small>(${ROTULO_STATUS_ANO[serie.ano_letivo_status] || '-'})</small></td><td>${escaparHtml(serie.nivel_nome || '— definir —')}</td><td>${ROTULO_TURNO[serie.turno] || '-'}</td><td>${escaparHtml(serie.sala || '-')}</td><td>${serie.ocupacao}${serie.vagas ? ' / ' + serie.vagas : ''}</td><td>${linksPedagogicos(serie)}<button class="btn btn-secondary" onclick="abrirModalEdicao('Turma', ${serie.id}, '${serie.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirSerie(${serie.id}, '${serie.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-series').innerHTML = tableHtml;
@@ -1765,7 +1967,7 @@
                 // Listar alunos com fotos
                 let tableHtml = '<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Foto</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Nome</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Matrícula</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Turma</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Responsável</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Celular</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Ações</th></tr></thead><tbody>';
                 data.forEach(aluno => {
-                    const fotoUrl = aluno.foto ? `http://localhost:5000/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50" y="55" font-size="14" fill="%23999" text-anchor="middle" dominant-baseline="middle"%3ESem foto%3C/text%3E%3C/svg%3E';
+                    const fotoUrl = aluno.foto ? `/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50" y="55" font-size="14" fill="%23999" text-anchor="middle" dominant-baseline="middle"%3ESem foto%3C/text%3E%3C/svg%3E';
                     tableHtml += `<tr>
                         <td style="padding: 10px; border: 1px solid #ddd; text-align: center;">
                             <img src="${fotoUrl}" alt="${aluno.nome}" style="width: 50px; height: 50px; border-radius: 5px; object-fit: cover;">
@@ -1886,9 +2088,14 @@
         async function cadastrarSerie(event) {
             event.preventDefault();
             
+            const vagas = document.getElementById('serie-vagas').value;
             const data = {
                 nome: document.getElementById('serie-nome').value,
-                ano: parseInt(document.getElementById('serie-ano').value),
+                ano_letivo_id: parseInt(document.getElementById('serie-ano-letivo').value),
+                nivel_id: parseInt(document.getElementById('serie-nivel').value),
+                turno: document.getElementById('serie-turno').value,
+                sala: document.getElementById('serie-sala').value,
+                vagas: vagas ? parseInt(vagas) : null,
                 descricao: document.getElementById('serie-descricao').value
             };
             
@@ -2284,5 +2491,6 @@
         carregarAlunos();
         carregarProfessores();
     </script>
+    <script src="escolar.js"></script>
 </body>
 </html>

@@ -1,1347 +1,1642 @@
 """
-API Flask para sistema de gestão escolar - VERSÃO SEGURA
-Gerencia todas as operações do banco de dados com JWT e Bcrypt
+API Flask do sistema de gestão escolar.
+
+Perfis: administrador (acesso total), secretaria (cadastros e documentos),
+coordenador (parte pedagógica: notas, faltas, atividades), professor e aluno.
 """
 
-from flask import Flask, request, jsonify, send_from_directory
-from flask_cors import CORS
-from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
-from banco_dados import BancoDados
-from config import SECRET_KEY, JWT_SECRET_KEY, CORS_ORIGINS, JWT_ACCESS_TOKEN_EXPIRES, ADMIN_EMAIL, ADMIN_PASSWORD
-from datetime import datetime, timedelta
-import json
+import base64
+import binascii
+import logging
 import os
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+
+from flask import Flask, g, jsonify, request, send_from_directory
+from flask_cors import CORS
+from flask_jwt_extended import JWTManager, create_access_token, get_jwt, jwt_required
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
+
 import config
+from banco_dados import BancoDados, ErroNegocio, ErroPendencias, PAPEIS_STAFF, validar_senha
+from calendario import eh_dia_util, feriados_nacionais  # noqa: F401
+from academico import PARENTESCOS
 
-# ===== FERIADOS BRASILEIROS 2026 =====
-FERIADOS_2026 = {
-    '2026-01-01',  # Ano Novo
-    '2026-02-17',  # Carnaval (terça)
-    '2026-02-18',  # Quarta de Cinzas
-    '2026-04-03',  # Sexta-feira Santa
-    '2026-04-21',  # Tiradentes
-    '2026-05-01',  # Dia do Trabalho
-    '2026-09-07',  # Independência
-    '2026-10-12',  # N. Sra. Aparecida
-    '2026-11-02',  # Finados
-    '2026-11-20',  # Consciência Negra
-    '2026-11-23',  # Corpus Christi (6ª após Páscoa)
-    '2026-12-25',  # Natal
-}
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-def eh_dia_util(data_str):
-    """Verifica se uma data é dia útil (seg-sex, não feriado)"""
-    data = datetime.strptime(data_str, '%Y-%m-%d').date()
-    
-    # Verifica se é feriado
-    if data_str in FERIADOS_2026:
-        return False
-    
-    # Verifica se é fim de semana (5=sábado, 6=domingo)
-    if data.weekday() >= 5:
-        return False
-    
-    return True
+logging.basicConfig(level=getattr(logging, config.LOG_LEVEL, logging.INFO), format=config.LOG_FORMAT)
+log = logging.getLogger('escola')
 
-def contar_dias_uteis(data_inicio_str, data_fim_str):
-    """Conta dias úteis entre duas datas"""
-    data_inicio = datetime.strptime(data_inicio_str, '%Y-%m-%d').date()
-    data_fim = datetime.strptime(data_fim_str, '%Y-%m-%d').date()
-    
-    dias_uteis = 0
-    data_atual = data_inicio
-    
-    while data_atual <= data_fim:
-        if eh_dia_util(data_atual.strftime('%Y-%m-%d')):
-            dias_uteis += 1
-        data_atual += timedelta(days=1)
-    
-    return dias_uteis
+if config.PRODUCTION:
+    config.validar_configuracao_producao()
 
-app = Flask(__name__, static_folder='.', static_url_path='')
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB max para upload
+# ===== PERFIS =====
+STAFF = PAPEIS_STAFF                       # administrador, secretaria, coordenador
+ADMIN = ('administrador',)
+GESTAO = ('administrador', 'secretaria')   # cadastros e arquivo morto
+PEDAGOGICO = ('administrador', 'coordenador')
+TODOS = STAFF + ('professor', 'aluno')
 
-# ===== CONFIGURAÇÕES DE SEGURANÇA =====
 
-# CORS - Restrito a domínios específicos
-cors_config = {
-    'origins': CORS_ORIGINS,
+# ===== APLICAÇÃO =====
+
+app = Flask(__name__, static_folder=None)
+app.secret_key = config.SECRET_KEY
+app.config['MAX_CONTENT_LENGTH'] = 4 * 1024 * 1024
+app.config['JWT_SECRET_KEY'] = config.JWT_SECRET_KEY
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(seconds=config.JWT_ACCESS_TOKEN_EXPIRES)
+if config.PRODUCTION:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+CORS(app, resources={'/api/*': {
+    'origins': config.CORS_ORIGINS,
     'methods': ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     'allow_headers': ['Content-Type', 'Authorization'],
-    'supports_credentials': True
-}
-CORS(app, resources={'/api/*': cors_config})
-
-# JWT Configuration
-app.config['JWT_SECRET_KEY'] = JWT_SECRET_KEY
-app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(seconds=JWT_ACCESS_TOKEN_EXPIRES)
+    'supports_credentials': config.CORS_ALLOW_CREDENTIALS,
+}})
 jwt = JWTManager(app)
 
-# Inicializar banco de dados
-db = BancoDados('escola.db')
+db = BancoDados(config.DATABASE_PATH)
+try:
+    db.garantir_administrador_inicial(config.ADMIN_EMAIL, config.ADMIN_PASSWORD)
+except ErroNegocio:
+    pass  # outro worker criou o administrador ao mesmo tempo
 
-# ===== ROTAS ESTÁTICAS (SERVIR HTML) =====
+
+@app.after_request
+def cabecalhos_seguranca(resposta):
+    resposta.headers['X-Content-Type-Options'] = 'nosniff'
+    resposta.headers['X-Frame-Options'] = 'DENY'
+    resposta.headers['Referrer-Policy'] = 'same-origin'
+    if request.path.startswith('/api/'):
+        resposta.headers['Cache-Control'] = 'no-store'
+    if config.PRODUCTION:
+        resposta.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+    return resposta
+
+
+# ===== JWT =====
+
+@jwt.token_in_blocklist_loader
+def token_revogado(_cabecalho, payload):
+    return db.token_revogado(payload['jti'])
+
+
+@jwt.unauthorized_loader
+def sem_token(_motivo):
+    return jsonify({'erro': 'Autenticação necessária'}), 401
+
+
+@jwt.invalid_token_loader
+def token_invalido(_motivo):
+    return jsonify({'erro': 'Token inválido'}), 401
+
+
+@jwt.expired_token_loader
+def token_expirado(_cabecalho, _payload):
+    return jsonify({'erro': 'Sessão expirada. Faça login novamente'}), 401
+
+
+@jwt.revoked_token_loader
+def token_foi_revogado(_cabecalho, _payload):
+    return jsonify({'erro': 'Sessão encerrada. Faça login novamente'}), 401
+
+
+def erro(mensagem, status=400):
+    return jsonify({'erro': mensagem}), status
+
+
+def usuario_atual():
+    claims = get_jwt()
+    return {'tipo': claims.get('tipo'), 'id': claims.get('uid'), 'nome': claims.get('nome')}
+
+
+def requer_papel(*papeis):
+    """Exige login e um dos perfis informados; confirma que a conta ainda existe."""
+    def decorador(funcao):
+        @wraps(funcao)
+        def wrapper(*args, **kwargs):
+            usuario = usuario_atual()
+            if usuario['tipo'] not in papeis:
+                return erro('Acesso negado', 403)
+            if not db.usuario_existe(usuario['tipo'], usuario['id']):
+                return erro('Conta inexistente ou desativada', 401)
+            g.usuario = usuario
+            return funcao(*args, **kwargs)
+        return jwt_required()(wrapper)
+    return decorador
+
+
+def auditar(acao, entidade='', entidade_id=None, detalhes=''):
+    usuario = getattr(g, 'usuario', None) or {}
+    db.registrar_auditoria(usuario.get('tipo'), usuario.get('id'), acao, entidade, entidade_id,
+                           detalhes, request.remote_addr or '')
+
+
+# ===== VALIDAÇÃO DE ENTRADA =====
+
+def corpo_json():
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, dict):
+        raise ErroNegocio('Corpo da requisição inválido (JSON esperado)')
+    return dados
+
+
+def texto(dados, campo, maximo=200, obrigatorio=False, rotulo=None):
+    valor = dados.get(campo)
+    valor = '' if valor is None else str(valor).strip()
+    if obrigatorio and not valor:
+        raise ErroNegocio(f'{rotulo or campo} é obrigatório')
+    if len(valor) > maximo:
+        raise ErroNegocio(f'{rotulo or campo} excede {maximo} caracteres')
+    return valor
+
+
+def inteiro(valor, rotulo):
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        raise ErroNegocio(f'{rotulo} inválido')
+
+
+def data_iso(valor, rotulo, obrigatorio=False):
+    valor = '' if valor is None else str(valor).strip()
+    if not valor:
+        if obrigatorio:
+            raise ErroNegocio(f'{rotulo} é obrigatória')
+        return ''
+    try:
+        datetime.strptime(valor, '%Y-%m-%d')
+    except ValueError:
+        raise ErroNegocio(f'{rotulo} inválida (use AAAA-MM-DD)')
+    return valor
+
+
+def email_valido(valor, obrigatorio=True):
+    if not valor:
+        if obrigatorio:
+            raise ErroNegocio('Email é obrigatório')
+        return ''
+    if not re.match(config.EMAIL_REGEX, valor):
+        raise ErroNegocio('Email inválido')
+    return valor.lower()
+
+
+def cpf_formatado(valor, obrigatorio=False, rotulo='CPF'):
+    digitos = re.sub(r'\D', '', valor or '')
+    if not digitos:
+        if obrigatorio:
+            raise ErroNegocio(f'{rotulo} é obrigatório')
+        return ''
+    if len(digitos) != 11:
+        raise ErroNegocio(f'{rotulo} deve ter 11 dígitos')
+    return f'{digitos[:3]}.{digitos[3:6]}.{digitos[6:9]}-{digitos[9:]}'
+
+
+def nota_valida(valor, rotulo):
+    if valor in (None, ''):
+        return None
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        raise ErroNegocio(f'{rotulo} inválida')
+    if numero != numero or not (config.NOTA_MINIMA <= numero <= config.NOTA_MAXIMA):
+        raise ErroNegocio(f'{rotulo} deve estar entre {config.NOTA_MINIMA} e {config.NOTA_MAXIMA}')
+    return numero
+
+
+def booleano(valor):
+    if isinstance(valor, str):
+        return valor.strip().lower() not in ('false', '0', 'nao', 'não', 'falta', '')
+    return bool(valor)
+
+
+_ASSINATURAS_IMAGEM = ((b'\x89PNG\r\n\x1a\n', 'png'), (b'\xff\xd8\xff', 'jpg'))
+
+
+def salvar_foto(foto_base64):
+    """Valida (tipo e tamanho) e grava a foto com nome aleatório. Retorna o nome do arquivo."""
+    conteudo = foto_base64.split(',', 1)[1] if foto_base64.startswith('data:') else foto_base64
+    try:
+        binario = base64.b64decode(conteudo, validate=True)
+    except (binascii.Error, ValueError):
+        raise ErroNegocio('Foto inválida')
+    if len(binario) > config.FOTO_MAX_BYTES:
+        raise ErroNegocio('Foto muito grande (máximo 2 MB)')
+    extensao = next((ext for assinatura, ext in _ASSINATURAS_IMAGEM if binario.startswith(assinatura)), None)
+    if not extensao:
+        raise ErroNegocio('A foto deve ser PNG ou JPEG')
+    os.makedirs(config.FOTOS_DIR, exist_ok=True)
+    nome = f'{uuid.uuid4().hex}.{extensao}'
+    with open(os.path.join(config.FOTOS_DIR, nome), 'wb') as arquivo:
+        arquivo.write(binario)
+    return nome
+
+
+# ===== REGRAS DE ACESSO A DADOS =====
+
+def pode_acessar_serie(usuario, serie_id):
+    if usuario['tipo'] in STAFF:
+        return True
+    if usuario['tipo'] == 'professor':
+        return db.professor_pode_acessar_turma(usuario['id'], serie_id)
+    if usuario['tipo'] == 'aluno':
+        return db.aluno_pode_acessar_turma(usuario['id'], serie_id)
+    return False
+
+
+def pode_acessar_aluno(usuario, aluno):
+    if usuario['tipo'] == 'aluno':
+        return usuario['id'] == aluno['id']
+    return pode_acessar_serie(usuario, aluno['serie_id'])
+
+
+def ano_do_filtro(aluno):
+    """Ano letivo pedido em ?ano_letivo_id (um id ou 'todos'); por padrão, o da turma atual do aluno."""
+    valor = request.args.get('ano_letivo_id')
+    if valor == 'todos':
+        return None
+    if valor:
+        ano = db.obter_ano_letivo(inteiro(valor, 'Ano letivo'))
+        if not ano:
+            raise ErroNegocio('Ano letivo não encontrado')
+        return ano
+    turma = db.obter_serie_por_id(aluno['serie_id'])
+    return db.obter_ano_letivo(turma['ano_letivo_id']) if turma and turma['ano_letivo_id'] else None
+
+
+def bloqueio_lancamento(serie_id, bimestre=None, data=None):
+    """Impede lançamentos fora de hora. Ano encerrado/não iniciado: só o administrador lança.
+    Prazo do bimestre: vale apenas para professores (coordenação e administração corrigem a qualquer momento)."""
+    usuario = g.usuario
+    if usuario['tipo'] == 'administrador':
+        return None
+    mensagem = db.lancamento_permitido(serie_id)
+    if not mensagem and usuario['tipo'] == 'professor':
+        mensagem = db.verificar_prazo(usuario['id'], serie_id, bimestre, data)
+    return erro(mensagem, 409) if mensagem else None
+
+
+def aluno_ou_404(aluno_id):
+    aluno = db.obter_aluno_por_id(aluno_id)
+    if not aluno:
+        raise ErroNegocio('Aluno não encontrado')
+    return aluno
+
+
+# ===== TRATAMENTO DE ERROS =====
+
+@app.errorhandler(ErroPendencias)
+def tratar_pendencias(e):
+    return jsonify({'erro': str(e), 'pendencias': e.pendencias}), 409
+
+
+@app.errorhandler(ErroNegocio)
+def tratar_erro_negocio(e):
+    return erro(str(e), 400)
+
+
+@app.errorhandler(HTTPException)
+def tratar_http(e):
+    mensagens = {404: 'Rota não encontrada', 405: 'Método não permitido',
+                 413: 'Requisição muito grande', 429: 'Muitas requisições'}
+    return erro(mensagens.get(e.code, e.description), e.code)
+
+
+@app.errorhandler(Exception)
+def tratar_excecao(e):
+    log.exception('Erro não tratado em %s %s', request.method, request.path)
+    return erro('Erro interno do servidor', 500)
+
+
+# ===== ARQUIVOS ESTÁTICOS =====
+
+EXTENSOES_PUBLICAS = {'.html', '.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico'}
+
 
 @app.route('/')
 def index():
-    """Serve a página inicial"""
-    return send_from_directory('.', 'index.html')
+    return send_from_directory(BASE_DIR, 'index.html')
 
-@app.route('/<path:filename>')
-def servir_arquivo_estatico(filename):
-    """Serve arquivos estáticos (HTML, CSS, JS, imagens)"""
-    # Validar extensões permitidas
-    extensoes_permitidas = ['.html', '.css', '.js', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.json']
-    _, ext = os.path.splitext(filename)
-    
-    if ext.lower() not in extensoes_permitidas:
-        return jsonify({'erro': 'Tipo de arquivo não permitido'}), 403
-    
-    try:
-        return send_from_directory('.', filename)
-    except FileNotFoundError:
-        return jsonify({'erro': 'Arquivo não encontrado'}), 404
-
-@app.route('/fotos_alunos/<filename>')
-def servir_foto(filename):
-    """Serve as fotos dos alunos"""
-    try:
-        return send_from_directory('fotos_alunos', filename)
-    except:
-        return jsonify({'erro': 'Foto não encontrada'}), 404
-
-# ===== ROTAS DE AUTENTICAÇÃO (SEM JWT_REQUIRED) =====
 
 @app.route('/login', methods=['GET'])
 def tela_login():
-    """Renderiza a página visual do formulário de login"""
-    from flask import render_template
-    try:
-        return render_template('login.html')
-    except Exception:
-        # Fallback caso o arquivo esteja na raiz ou com outro nome
-        return open('login.html', 'r', encoding='utf-8').read()
+    return send_from_directory(BASE_DIR, 'login.html')
+
+
+@app.route('/<path:filename>')
+def servir_arquivo_estatico(filename):
+    partes = filename.replace('\\', '/').split('/')
+    extensao = os.path.splitext(filename)[1].lower()
+    if (extensao not in EXTENSOES_PUBLICAS or any(p.startswith('.') for p in partes)
+            or (len(partes) > 1 and partes[0] != 'imagens')):
+        return erro('Arquivo não encontrado', 404)
+    return send_from_directory(BASE_DIR, filename)
+
+
+@app.route('/fotos_alunos/<path:filename>')
+def servir_foto(filename):
+    return send_from_directory(config.FOTOS_DIR, filename)
+
+
+# ===== AUTENTICAÇÃO =====
+
+def emitir_token(tipo, usuario_id, nome):
+    return create_access_token(identity=f'{tipo}:{usuario_id}',
+                               additional_claims={'tipo': tipo, 'uid': usuario_id, 'nome': nome})
+
 
 @app.route('/api/login', methods=['POST'])
 def login():
-    """Login de professor ou aluno - Retorna JWT Token"""
-    try:
-        data = request.get_json(silent=True) or {}
-        email = data.get('email', '').strip()
-        matricula = data.get('matricula', '').strip()
-        senha = data.get('senha', '').strip()
-        tipo_usuario = data.get('tipo_usuario', '').strip().lower()
-        
-        if not senha:
-            return jsonify({'erro': 'Senha é obrigatória'}), 400
-        
-        if not tipo_usuario:
-            return jsonify({'erro': 'Tipo de usuário não informado'}), 400
-        
-        # Validar tipo de usuário - normalizar para minúsculas
-        tipos_validos = ['professor', 'aluno', 'administrador', 'admin']
-        if tipo_usuario not in tipos_validos:
-            return jsonify({'erro': f'Tipo de usuário inválido: {tipo_usuario}'}), 400
-        
-        # Normalizar 'admin' para 'administrador'
-        if tipo_usuario == 'admin':
-            tipo_usuario = 'administrador'
-        
-        if tipo_usuario == 'administrador':
-            # Login de administrador
-            if not email:
-                return jsonify({'erro': 'Email é obrigatório para administrador'}), 400
-            if email == config.ADMIN_EMAIL and senha == config.ADMIN_PASSWORD:
-                access_token = create_access_token(
-                    identity='0',
-                    additional_claims={'tipo': 'administrador', 'id': 0, 'nome': 'Administrador', 'email': email}
-                )
-                return jsonify({
-                    'sucesso': True,
-                    'access_token': access_token,
-                    'id': 0,
-                    'nome': 'Administrador',
-                    'tipo': 'administrador'
-                }), 200
-            else:
-                return jsonify({'erro': 'Credenciais de admin inválidas'}), 401
-        
-        elif tipo_usuario == 'aluno':
-            # Login de aluno - pode usar email OU matrícula
-            if matricula:
-                # Login com matrícula
-                resultado = db.verificar_login_aluno_por_matricula(matricula, senha)
-            elif email:
-                # Login com email
-                resultado = db.verificar_login_aluno(email, senha)
-            else:
-                return jsonify({'erro': 'Email ou matrícula são obrigatórios'}), 400
-            
-            if resultado:
-                access_token = create_access_token(
-                    identity=str(resultado['id']),
-                    additional_claims={
-                        'tipo': 'aluno',
-                        'nome': resultado['nome'],
-                        'serie_id': resultado['serie_id']
-                    }
-                )
-                return jsonify({
-                    'sucesso': True,
-                    'access_token': access_token,
-                    'id': resultado['id'],
-                    'nome': resultado['nome'],
-                    'matricula': resultado['matricula'],
-                    'serie_id': resultado['serie_id'],
-                    'serie_nome': resultado['serie_nome'],
-                    'tipo': 'aluno'
-                }), 200
-            else:
-                return jsonify({'erro': 'Matrícula/Email ou senha incorretos'}), 401
-        
-        else:  # professor
-            # Login de professor
-            if not email:
-                return jsonify({'erro': 'Email é obrigatório para professor'}), 400
-            resultado = db.verificar_login_professor_com_turmas(email, senha)
-            if resultado:
-                access_token = create_access_token(
-                    identity=str(resultado['id']),
-                    additional_claims={
-                        'tipo': 'professor',
-                        'nome': resultado['nome'],
-                        'turmas': [t['id'] for t in resultado['turmas']]
-                    }
-                )
-                return jsonify({
-                    'sucesso': True,
-                    'access_token': access_token,
-                    'id': resultado['id'],
-                    'nome': resultado['nome'],
-                    'turmas': resultado['turmas'],
-                    'tipo': 'professor'
-                }), 200
-            else:
-                return jsonify({'erro': 'Email ou senha incorretos'}), 401
-    
-    except Exception as e:
-        print(f"Erro no login: {e}")
-        return jsonify({'erro': 'Erro ao processar login'}), 500
+    dados = corpo_json()
+    tipo = texto(dados, 'tipo_usuario', 30).lower()
+    tipo = 'administrador' if tipo == 'admin' else tipo
+    email = texto(dados, 'email', 150).lower()
+    matricula = texto(dados, 'matricula', 30)
+    senha = texto(dados, 'senha', 128)
+
+    if not senha:
+        return erro('Senha é obrigatória')
+    if tipo not in TODOS:
+        return erro('Tipo de usuário inválido')
+    identificador = matricula if (tipo == 'aluno' and matricula) else email
+    if not identificador:
+        return erro('Matrícula é obrigatória' if tipo == 'aluno' else 'Email é obrigatório')
+
+    chave = f'{request.remote_addr}|{tipo}|{identificador.lower()}'
+    espera = db.segundos_bloqueio_login(chave)
+    if espera:
+        return erro(f'Muitas tentativas. Tente novamente em {espera // 60 + 1} minuto(s)', 429)
+
+    resposta = None
+    if tipo in STAFF:
+        usuario = db.verificar_login_usuario(email, senha)
+        if usuario:
+            tipo = usuario['papel']
+            resposta = {'id': usuario['id'], 'nome': usuario['nome'], 'tipo': tipo}
+    elif tipo == 'professor':
+        professor = db.verificar_login_professor_com_turmas(email, senha)
+        if professor:
+            resposta = {'id': professor['id'], 'nome': professor['nome'], 'tipo': 'professor',
+                        'turmas': professor['turmas']}
+    else:
+        aluno = (db.verificar_login_aluno_por_matricula(matricula, senha) if matricula
+                 else db.verificar_login_aluno(email, senha))
+        if aluno:
+            resposta = {'id': aluno['id'], 'nome': aluno['nome'], 'tipo': 'aluno',
+                        'matricula': aluno['matricula'], 'serie_id': aluno['serie_id'],
+                        'serie_nome': aluno['serie_nome']}
+
+    if not resposta:
+        db.registrar_falha_login(chave, config.LOGIN_MAX_FALHAS, config.LOGIN_BLOQUEIO_MINUTOS)
+        db.registrar_auditoria(tipo, None, 'login_falhou', 'login', identificador[:60], '',
+                               request.remote_addr or '')
+        return erro('Credenciais inválidas', 401)
+
+    db.limpar_falhas_login(chave)
+    db.registrar_auditoria(resposta['tipo'], resposta['id'], 'login', '', None, '', request.remote_addr or '')
+    resposta.update({'sucesso': True,
+                     'access_token': emitir_token(resposta['tipo'], resposta['id'], resposta['nome'])})
+    return jsonify(resposta), 200
+
 
 @app.route('/api/logout', methods=['POST'])
 @jwt_required()
 def logout():
-    """Logout do usuário (token JWT é invalidado no cliente)"""
+    claims = get_jwt()
+    db.revogar_token(claims['jti'], datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None))
     return jsonify({'mensagem': 'Logout realizado com sucesso'}), 200
 
-# ===== ROTAS DE VALIDAÇÃO =====
 
 @app.route('/api/validar-token', methods=['GET'])
-@jwt_required()
+@requer_papel(*TODOS)
 def validar_token():
-    """Valida se o token JWT é válido"""
-    try:
-        user_id = get_jwt_identity()
-        return jsonify({
-            'valido': True,
-            'user_id': user_id
-        }), 200
-    except Exception as e:
-        return jsonify({'valido': False, 'erro': str(e)}), 401
+    u = g.usuario
+    return jsonify({'valido': True, 'user_id': u['id'], 'tipo': u['tipo'], 'nome': u['nome']}), 200
+
+
+@app.route('/api/alterar-senha', methods=['POST'])
+@requer_papel(*TODOS)
+def alterar_senha():
+    u = g.usuario
+    dados = corpo_json()
+    atual, nova = texto(dados, 'senha_atual', 128), texto(dados, 'nova_senha', 128)
+    minimo = config.SENHA_MIN_LENGTH_ALUNO if u['tipo'] == 'aluno' else config.SENHA_MIN_LENGTH
+    mensagem = validar_senha(nova, minimo)
+    if mensagem:
+        return erro(mensagem)
+    if not db.verificar_senha_usuario(u['tipo'], u['id'], atual):
+        return erro('Senha atual incorreta', 403)
+    db.alterar_senha(u['tipo'], u['id'], nova)
+    auditar('alterar_senha', u['tipo'], u['id'])
+    return jsonify({'sucesso': True, 'mensagem': 'Senha alterada com sucesso'}), 200
+
 
 @app.route('/api/validar-acesso-turma', methods=['POST'])
-@jwt_required()
+@requer_papel(*TODOS)
 def validar_acesso_turma():
-    """Valida se um professor ou aluno pode acessar uma turma específica"""
-    try:
-        from flask_jwt_extended import get_jwt
-        
-        data = request.json
-        user_id = int(get_jwt_identity())
-        jwt_claims = get_jwt()
-        user_type = jwt_claims.get('tipo', 'professor')  # Default para professor se tipo não estiver presente
-        
-        serie_id = data.get('serie_id')
-        
-        if not serie_id:
-            return jsonify({'erro': 'Série ID é obrigatório'}), 400
-        
-        try:
-            serie_id = int(serie_id)
-        except (ValueError, TypeError):
-            return jsonify({'erro': 'Série ID deve ser um número'}), 400
-        
-        # Verificar acesso baseado no tipo de usuário
-        if user_type == 'aluno':
-            pode_acessar = db.aluno_pode_acessar_turma(user_id, serie_id)
-        else:  # professor
-            pode_acessar = db.professor_pode_acessar_turma(user_id, serie_id)
-        
-        if not pode_acessar:
-            return jsonify({'erro': 'Acesso negado a esta turma'}), 403
-        
-        return jsonify({
-            'user_id': user_id,
-            'user_type': user_type,
-            'serie_id': serie_id,
-            'pode_acessar': pode_acessar
-        }), 200
-    
-    except Exception as e:
-        return jsonify({'erro': 'Erro ao validar acesso'}), 500
+    u = g.usuario
+    serie_id = inteiro(corpo_json().get('serie_id'), 'Série ID')
+    if not pode_acessar_serie(u, serie_id):
+        return erro('Acesso negado a esta turma', 403)
+    return jsonify({'user_id': u['id'], 'user_type': u['tipo'], 'serie_id': serie_id,
+                    'pode_acessar': True}), 200
 
-# ===== ROTAS DE PROFESSORES =====
+
+# ===== USUÁRIOS ADMINISTRATIVOS E AUDITORIA (somente administrador) =====
+
+def _dados_usuario(dados, criacao):
+    nome = texto(dados, 'nome', 150, obrigatorio=criacao, rotulo='Nome')
+    email = email_valido(texto(dados, 'email', 150).lower(), obrigatorio=criacao)
+    senha = texto(dados, 'senha', 128)
+    papel = texto(dados, 'papel', 30).lower() or None
+    if papel and papel not in STAFF:
+        raise ErroNegocio('Perfil inválido')
+    if criacao and not papel:
+        raise ErroNegocio('Perfil é obrigatório')
+    if senha or criacao:
+        mensagem = validar_senha(senha, config.SENHA_MIN_LENGTH)
+        if mensagem:
+            raise ErroNegocio(mensagem)
+    return nome, email, senha, papel
+
+
+@app.route('/api/usuarios', methods=['GET'])
+@requer_papel(*ADMIN)
+def listar_usuarios():
+    return jsonify(db.listar_usuarios()), 200
+
+
+@app.route('/api/usuarios', methods=['POST'])
+@requer_papel(*ADMIN)
+def criar_usuario():
+    nome, email, senha, papel = _dados_usuario(corpo_json(), criacao=True)
+    novo_id = db.criar_usuario(nome, email, senha, papel)
+    auditar('criar_usuario', 'usuarios', novo_id, papel)
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': f'Usuário {nome} criado'}), 201
+
+
+@app.route('/api/usuarios/<int:usuario_id>', methods=['PUT'])
+@requer_papel(*ADMIN)
+def editar_usuario(usuario_id):
+    dados = corpo_json()
+    nome, email, senha, papel = _dados_usuario(dados, criacao=False)
+    ativo = dados.get('ativo')
+    if usuario_id == g.usuario['id'] and (ativo is False or (papel and papel != 'administrador')):
+        return erro('Você não pode desativar ou rebaixar a própria conta')
+    if not db.atualizar_usuario(usuario_id, nome, email, senha, papel,
+                                None if ativo is None else booleano(ativo)):
+        return erro('Usuário não encontrado ou nada para alterar', 404)
+    auditar('editar_usuario', 'usuarios', usuario_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Usuário atualizado'}), 200
+
+
+@app.route('/api/usuarios/<int:usuario_id>', methods=['DELETE'])
+@requer_papel(*ADMIN)
+def excluir_usuario(usuario_id):
+    if usuario_id == g.usuario['id']:
+        return erro('Você não pode excluir a própria conta')
+    if not db.excluir_usuario(usuario_id):
+        return erro('Usuário não encontrado', 404)
+    auditar('excluir_usuario', 'usuarios', usuario_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Usuário excluído'}), 200
+
+
+@app.route('/api/auditoria', methods=['GET'])
+@requer_papel(*ADMIN)
+def listar_auditoria():
+    limite = min(request.args.get('limite', 200, type=int), 1000)
+    return jsonify(db.listar_auditoria(limite)), 200
+
+
+# ===== PROFESSORES =====
+
+def _pode_ver_professor(usuario, professor_id):
+    return usuario['tipo'] in STAFF or (usuario['tipo'] == 'professor' and usuario['id'] == professor_id)
+
 
 @app.route('/api/professores', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF)
 def listar_professores():
-    """Lista todos os professores (apenas admin)"""
-    try:
-        user_id = get_jwt_identity()
-        
-        # Validar permissão
-        if not db.usuario_eh_admin(user_id):
-            return jsonify({'erro': 'Acesso negado'}), 403
-        
-        professores = db.listar_professores()
-        return jsonify([dict(p) for p in professores]), 200
-    
-    except Exception as e:
-        return jsonify({'erro': 'Erro ao listar professores'}), 500
+    return jsonify(db.listar_professores()), 200
+
 
 @app.route('/api/professores/<int:professor_id>', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor')
 def obter_professor(professor_id):
-    """Obtém um professor específico por ID"""
-    try:
-        user_id = get_jwt_identity()
-        user_id = int(user_id)
-        
-        # Professor pode ver seus próprios dados
-        # Admin pode ver qualquer um
-        if user_id != professor_id and not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Acesso negado'}), 403
-        
-        professor = db.obter_professor_por_id(professor_id)
-        if professor:
-            return jsonify(dict(professor)), 200
-        else:
-            return jsonify({'erro': 'Professor não encontrado'}), 404
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    if not _pode_ver_professor(g.usuario, professor_id):
+        return erro('Acesso negado', 403)
+    professor = db.obter_professor_por_id(professor_id)
+    return (jsonify(professor), 200) if professor else erro('Professor não encontrado', 404)
+
 
 @app.route('/api/professores/<int:professor_id>/series', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor')
 def obter_series_professor(professor_id):
-    """Obtém as séries/turmas de um professor"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Professor pode ver apenas suas turmas, admin pode ver todas
-        if user_id != professor_id and not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Acesso negado'}), 403
-        
-        series = db.obter_series_professor(professor_id)
-        return jsonify([dict(s) for s in series]), 200
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    if not _pode_ver_professor(g.usuario, professor_id):
+        return erro('Acesso negado', 403)
+    return jsonify(db.obter_series_professor(professor_id)), 200
+
 
 @app.route('/api/professores/<int:professor_id>/series/<int:serie_id>', methods=['POST'])
-@jwt_required()
+@requer_papel(*STAFF)
 def adicionar_turma_professor(professor_id, serie_id):
-    """Associa uma turma a um professor (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Apenas admin pode adicionar turmas
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem associar turmas'}), 403
-        
-        # Verificar se professor existe
-        prof = db.obter_professor_por_id(professor_id)
-        if not prof:
-            return jsonify({'erro': 'Professor não encontrado'}), 404
-        
-        # Verificar se série existe
-        serie = db.obter_serie_por_id(serie_id)
-        if not serie:
-            return jsonify({'erro': 'Série não encontrada'}), 404
-        
-        # Adicionar associação
-        db.adicionar_serie_professor(professor_id, serie_id)
-        
-        return jsonify({'sucesso': True, 'mensagem': 'Turma adicionada com sucesso'}), 200
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    if not db.obter_professor_por_id(professor_id):
+        return erro('Professor não encontrado', 404)
+    if not db.obter_serie_por_id(serie_id):
+        return erro('Série não encontrada', 404)
+    db.adicionar_serie_professor(professor_id, serie_id)
+    auditar('vincular_turma', 'professores', professor_id, f'serie {serie_id}')
+    return jsonify({'sucesso': True, 'mensagem': 'Turma adicionada com sucesso'}), 200
+
 
 @app.route('/api/professores/<int:professor_id>/series/<int:serie_id>', methods=['DELETE'])
-@jwt_required()
+@requer_papel(*STAFF)
 def remover_turma_professor(professor_id, serie_id):
-    """Remove uma turma de um professor (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Apenas admin pode remover turmas
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem remover turmas'}), 403
-        
-        # Remover associação
-        db.remover_serie_professor(professor_id, serie_id)
-        
-        return jsonify({'sucesso': True, 'mensagem': 'Turma removida com sucesso'}), 200
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    db.remover_serie_professor(professor_id, serie_id)
+    auditar('desvincular_turma', 'professores', professor_id, f'serie {serie_id}')
+    return jsonify({'sucesso': True, 'mensagem': 'Turma removida com sucesso'}), 200
+
+
+@app.route('/api/professores/<int:professor_id>/disciplinas-turma/<int:serie_id>', methods=['POST', 'DELETE'])
+@requer_papel(*STAFF)
+def vincular_disciplina_turma(professor_id, serie_id):
+    disciplina_id = inteiro(corpo_json().get('disciplina_id'), 'Disciplina')
+    if request.method == 'POST':
+        if not db.professor_pode_acessar_turma(professor_id, serie_id):
+            return erro('O professor não leciona nesta turma')
+        db.adicionar_disciplina_professor_serie(professor_id, disciplina_id, serie_id)
+    else:
+        db.remover_disciplina_professor_serie(professor_id, disciplina_id, serie_id)
+    auditar('vincular_disciplina_turma', 'professores', professor_id,
+            f'{request.method} disciplina {disciplina_id} serie {serie_id}')
+    return jsonify({'sucesso': True}), 200
+
 
 @app.route('/api/professores', methods=['POST'])
-@jwt_required()
+@requer_papel(*GESTAO)
 def criar_professor():
-    """Cria um novo professor (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Validar permissão (apenas admin)
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem criar professores'}), 403
-        
-        data = request.json
-        
-        nome = data.get('nome', '').strip()
-        email = data.get('email', '').strip()
-        senha = data.get('senha', '').strip()
-        cpf = data.get('cpf', '').strip()
-        data_nascimento = data.get('data_nascimento', '').strip()
-        celular = data.get('celular', '').strip()
-        endereco = data.get('endereco', '').strip()
-        foto = data.get('foto', '').strip()
-        disciplinas = data.get('disciplinas', [])
-        series = data.get('series', [])
-        
-        if not all([nome, email, senha]):
-            return jsonify({'erro': 'Nome, email e senha são obrigatórios'}), 400
-        
-        # Adicionar professor
-        id_novo = db.adicionar_professor(nome, email, senha, cpf, data_nascimento, celular, endereco, foto)
-        
-        if id_novo:
-            # Associar disciplinas
-            for disc_id in disciplinas:
-                db.adicionar_disciplina_professor(id_novo, disc_id)
-            
-            # Associar séries
-            for serie_id in series:
-                db.adicionar_serie_professor(id_novo, serie_id)
-            
-            return jsonify({
-                'sucesso': True,
-                'id': id_novo,
-                'mensagem': f'Professor {nome} cadastrado com sucesso'
-            }), 201
-        else:
-            return jsonify({'erro': 'Email já cadastrado ou erro ao cadastrar'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': f'Erro ao criar professor: {str(e)}'}), 500
+    dados = corpo_json()
+    nome = texto(dados, 'nome', 150, True, 'Nome')
+    email = email_valido(texto(dados, 'email', 150).lower())
+    senha = texto(dados, 'senha', 128)
+    mensagem = validar_senha(senha, config.SENHA_MIN_LENGTH)
+    if mensagem:
+        return erro(mensagem)
+    cpf = cpf_formatado(texto(dados, 'cpf', 20))
+    nascimento = data_iso(dados.get('data_nascimento'), 'Data de nascimento')
+    novo_id = db.adicionar_professor(nome, email, senha, cpf, nascimento, texto(dados, 'celular', 30),
+                                     texto(dados, 'endereco', 250), texto(dados, 'foto', 250))
+    for disciplina_id in dados.get('disciplinas') or []:
+        db.adicionar_disciplina_professor(novo_id, inteiro(disciplina_id, 'Disciplina'))
+    for serie_id in dados.get('series') or []:
+        db.adicionar_serie_professor(novo_id, inteiro(serie_id, 'Série'))
+    auditar('criar_professor', 'professores', novo_id)
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': f'Professor {nome} cadastrado com sucesso'}), 201
+
 
 @app.route('/api/professores/<int:professor_id>', methods=['PUT'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor')
 def editar_professor(professor_id):
-    """Edita dados de um professor"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Professor pode editar apenas seus próprios dados, admin pode editar qualquer um
-        if user_id != professor_id and not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Acesso negado'}), 403
-        
-        data = request.get_json(silent=True) or {}
-        
-        resultado = db.atualizar_professor(
-            professor_id,
-            nome=data.get('nome'),
-            email=data.get('email'),
-            cpf=data.get('cpf'),
-            data_nascimento=data.get('data_nascimento'),
-            celular=data.get('celular'),
-            endereco=data.get('endereco'),
-            foto=data.get('foto'),
-            senha=data.get('senha')
-        )
-        
-        if resultado:
-            return jsonify({'sucesso': True, 'mensagem': 'Professor atualizado com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao atualizar professor'}), 400
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    u = g.usuario
+    dados = corpo_json()
+    if u['tipo'] == 'professor' and u['id'] != professor_id:
+        return erro('Acesso negado', 403)
+    if u['tipo'] in ('coordenador',):
+        return erro('Acesso negado', 403)
+
+    campos = dict(celular=texto(dados, 'celular', 30) if 'celular' in dados else None,
+                  endereco=texto(dados, 'endereco', 250) if 'endereco' in dados else None,
+                  foto=texto(dados, 'foto', 250) if 'foto' in dados else None)
+    if u['tipo'] in GESTAO:
+        if 'nome' in dados:
+            campos['nome'] = texto(dados, 'nome', 150)
+        if dados.get('email'):
+            campos['email'] = email_valido(texto(dados, 'email', 150).lower())
+        if 'cpf' in dados:
+            campos['cpf'] = cpf_formatado(texto(dados, 'cpf', 20))
+        if 'data_nascimento' in dados:
+            campos['data_nascimento'] = data_iso(dados.get('data_nascimento'), 'Data de nascimento')
+        senha = texto(dados, 'senha', 128)
+        if senha:
+            mensagem = validar_senha(senha, config.SENHA_MIN_LENGTH)
+            if mensagem:
+                return erro(mensagem)
+            campos['senha'] = senha
+    if not db.atualizar_professor(professor_id, **campos):
+        return erro('Professor não encontrado ou nada para alterar', 404)
+    auditar('editar_professor', 'professores', professor_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Professor atualizado com sucesso'}), 200
+
 
 @app.route('/api/professores/<int:professor_id>', methods=['DELETE'])
-@jwt_required()
+@requer_papel(*GESTAO)
 def deletar_professor(professor_id):
-    """Deleta um professor (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Apenas admin pode deletar
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem deletar professores'}), 403
-        
-        if db.excluir_professor(professor_id):
-            return jsonify({'sucesso': True, 'mensagem': 'Professor deletado com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao deletar professor ou professor não encontrado'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    motivo = texto(request.get_json(silent=True) or {}, 'motivo', 250) or 'Exclusão solicitada pela administração'
+    if not db.excluir_professor(professor_id, motivo):
+        return erro('Professor não encontrado', 404)
+    auditar('excluir_professor', 'professores', professor_id, motivo)
+    return jsonify({'sucesso': True, 'mensagem': 'Professor movido para o arquivo morto'}), 200
 
-# ===== ROTAS DE DISCIPLINAS =====
+
+# ===== DISCIPLINAS E SÉRIES =====
 
 @app.route('/api/disciplinas', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor')
 def listar_disciplinas():
-    """Lista todas as disciplinas"""
-    try:
-        disciplinas = db.listar_disciplinas()
-        return jsonify([dict(d) for d in disciplinas]), 200
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    return jsonify(db.listar_disciplinas()), 200
+
 
 @app.route('/api/disciplinas', methods=['POST'])
-@jwt_required()
+@requer_papel(*STAFF)
 def criar_disciplina():
-    """Cria uma nova disciplina (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem criar disciplinas'}), 403
-        
-        data = request.json
-        
-        nome = data.get('nome', '').strip()
-        descricao = data.get('descricao', '').strip()
-        
-        if not nome:
-            return jsonify({'erro': 'Nome da disciplina é obrigatório'}), 400
-        
-        id_novo = db.adicionar_disciplina(nome, descricao)
-        
-        if id_novo:
-            return jsonify({
-                'sucesso': True,
-                'id': id_novo,
-                'mensagem': f'Disciplina {nome} cadastrada com sucesso'
-            }), 201
-        else:
-            return jsonify({'erro': 'Erro ao cadastrar disciplina'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    dados = corpo_json()
+    nome = texto(dados, 'nome', 100, True, 'Nome da disciplina')
+    novo_id = db.adicionar_disciplina(nome, texto(dados, 'descricao', 250))
+    auditar('criar_disciplina', 'disciplinas', novo_id, nome)
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': f'Disciplina {nome} cadastrada com sucesso'}), 201
+
 
 @app.route('/api/disciplinas/<int:disciplina_id>', methods=['PUT'])
-@jwt_required()
+@requer_papel(*STAFF)
 def editar_disciplina(disciplina_id):
-    """Edita dados de uma disciplina (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem editar disciplinas'}), 403
-        
-        data = request.json
-        
-        resultado = db.editar_disciplina(
-            disciplina_id,
-            nome=data.get('nome'),
-            descricao=data.get('descricao')
-        )
-        
-        if resultado:
-            return jsonify({'sucesso': True, 'mensagem': 'Disciplina atualizada com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao atualizar disciplina'}), 400
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    dados = corpo_json()
+    nome = texto(dados, 'nome', 100) if 'nome' in dados else None
+    if not db.editar_disciplina(disciplina_id, nome or None,
+                                texto(dados, 'descricao', 250) if 'descricao' in dados else None):
+        return erro('Disciplina não encontrada ou nada para alterar', 404)
+    auditar('editar_disciplina', 'disciplinas', disciplina_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Disciplina atualizada com sucesso'}), 200
+
 
 @app.route('/api/disciplinas/<int:disciplina_id>', methods=['DELETE'])
-@jwt_required()
+@requer_papel(*STAFF)
 def deletar_disciplina(disciplina_id):
-    """Deleta uma disciplina (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem deletar disciplinas'}), 403
-        
-        if db.excluir_disciplina(disciplina_id):
-            return jsonify({'sucesso': True, 'mensagem': 'Disciplina deletada com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao deletar disciplina'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    if not db.excluir_disciplina(disciplina_id):
+        return erro('Disciplina não encontrada', 404)
+    auditar('excluir_disciplina', 'disciplinas', disciplina_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Disciplina deletada com sucesso'}), 200
 
-# ===== ROTAS DE SÉRIES =====
 
 @app.route('/api/series', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor')
 def listar_series():
-    """Lista todas as séries (requer autenticação)"""
-    try:
-        series = db.listar_series()
-        return jsonify([dict(s) for s in series]), 200
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    return jsonify(db.listar_series(request.args.get('ano_letivo_id', type=int))), 200
+
+
+def _dados_turma(dados, criacao):
+    """Campos da turma (nível, turno, sala, vagas, ano letivo) presentes no corpo da requisição."""
+    campos = {}
+    if criacao or 'nome' in dados:
+        campos['nome'] = texto(dados, 'nome', 100, criacao, 'Nome')
+    if 'descricao' in dados:
+        campos['descricao'] = texto(dados, 'descricao', 250)
+    if dados.get('ano_letivo_id') not in (None, ''):
+        campos['ano_letivo_id'] = inteiro(dados['ano_letivo_id'], 'Ano letivo')
+    if dados.get('ano') not in (None, ''):
+        campos['ano'] = inteiro(dados['ano'], 'Ano')
+        if not 2000 <= campos['ano'] <= 2100:
+            raise ErroNegocio('Ano letivo inválido')
+    if 'nivel_id' in dados:
+        campos['nivel_id'] = inteiro(dados['nivel_id'], 'Nível') if dados['nivel_id'] not in (None, '') else None
+    if 'turno' in dados:
+        campos['turno'] = texto(dados, 'turno', 20).lower()
+    if 'sala' in dados:
+        campos['sala'] = texto(dados, 'sala', 50)
+    if 'vagas' in dados:
+        campos['vagas'] = inteiro(dados['vagas'], 'Vagas') if dados['vagas'] not in (None, '') else None
+    return campos
+
 
 @app.route('/api/series', methods=['POST'])
-@jwt_required()
+@requer_papel(*STAFF)
 def criar_serie():
-    """Cria uma nova série (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem criar séries'}), 403
-        
-        data = request.json
-        
-        nome = data.get('nome', '').strip()
-        ano = data.get('ano')
-        descricao = data.get('descricao', '').strip()
-        
-        if not nome or ano is None:
-            return jsonify({'erro': 'Nome e ano são obrigatórios'}), 400
-        
-        try:
-            ano = int(ano)
-        except (ValueError, TypeError):
-            return jsonify({'erro': 'Ano deve ser um número válido'}), 400
-        
-        id_novo = db.adicionar_serie(nome, ano, descricao)
-        
-        if id_novo:
-            return jsonify({
-                'sucesso': True,
-                'id': id_novo,
-                'mensagem': f'Série {nome} cadastrada com sucesso'
-            }), 201
-        else:
-            return jsonify({'erro': 'Erro ao cadastrar série'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    campos = _dados_turma(corpo_json(), criacao=True)
+    novo_id = db.adicionar_serie(**campos)
+    auditar('criar_serie', 'series', novo_id, campos['nome'])
+    return jsonify({'sucesso': True, 'id': novo_id,
+                    'mensagem': f"Turma {campos['nome']} cadastrada com sucesso"}), 201
+
+
+@app.route('/api/series/<int:serie_id>', methods=['GET'])
+@requer_papel(*STAFF, 'professor')
+def obter_serie(serie_id):
+    serie = db.obter_serie_por_id(serie_id)
+    return (jsonify(serie), 200) if serie else erro('Série não encontrada', 404)
+
 
 @app.route('/api/series/<int:serie_id>', methods=['PUT'])
-@jwt_required()
+@requer_papel(*STAFF)
 def editar_serie(serie_id):
-    """Edita dados de uma série (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem editar séries'}), 403
-        
-        data = request.json
-        
-        resultado = db.editar_serie(
-            serie_id,
-            nome=data.get('nome'),
-            ano=data.get('ano'),
-            descricao=data.get('descricao')
-        )
-        
-        if resultado:
-            return jsonify({'sucesso': True, 'mensagem': 'Série atualizada com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao atualizar série'}), 400
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    if not db.editar_serie(serie_id, **_dados_turma(corpo_json(), criacao=False)):
+        return erro('Série não encontrada ou nada para alterar', 404)
+    auditar('editar_serie', 'series', serie_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Turma atualizada com sucesso'}), 200
+
 
 @app.route('/api/series/<int:serie_id>', methods=['DELETE'])
-@jwt_required()
+@requer_papel(*STAFF)
 def deletar_serie(serie_id):
-    """Deleta uma série (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem deletar séries'}), 403
-        
-        if db.excluir_serie(serie_id):
-            return jsonify({'sucesso': True, 'mensagem': 'Série deletada com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Série possui alunos associados e não pode ser deletada'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    if not db.excluir_serie(serie_id):
+        return erro('Série não encontrada', 404)
+    auditar('excluir_serie', 'series', serie_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Série deletada com sucesso'}), 200
 
-# ===== ROTAS DE ALUNOS =====
-
-@app.route('/api/alunos', methods=['GET'])
-@jwt_required()
-def listar_alunos():
-    """Lista todos os alunos, opcionalmente filtrado por série"""
-    try:
-        user_id = int(get_jwt_identity())
-        serie_id = request.args.get('serie_id', type=int)
-        
-        # Se professor, validar acesso à série
-        if serie_id:
-            if not db.professor_pode_acessar_turma(user_id, serie_id):
-                return jsonify({'erro': 'Acesso negado a esta série'}), 403
-        
-        alunos = db.listar_alunos(serie_id)
-        
-        # Enriquecer dados dos alunos com informações da série
-        alunos_enriquecidos = []
-        for aluno in alunos:
-            aluno_dict = dict(aluno)
-            try:
-                serie = db.conexao().execute('SELECT nome FROM series WHERE id = ?', (aluno['serie_id'],)).fetchone()
-                aluno_dict['serie_nome'] = serie['nome'] if serie else '-'
-            except:
-                aluno_dict['serie_nome'] = '-'
-            alunos_enriquecidos.append(aluno_dict)
-        
-        return jsonify(alunos_enriquecidos), 200
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
-
-@app.route('/api/alunos/<int:aluno_id>', methods=['GET'])
-@jwt_required()
-def obter_aluno(aluno_id):
-    """Obtém um aluno específico por ID"""
-    try:
-        aluno = db.obter_aluno_por_id(aluno_id)
-        if aluno:
-            aluno_dict = dict(aluno)
-            try:
-                serie = db.conexao().execute('SELECT nome FROM series WHERE id = ?', (aluno['serie_id'],)).fetchone()
-                aluno_dict['serie_nome'] = serie['nome'] if serie else '-'
-            except:
-                aluno_dict['serie_nome'] = '-'
-            return jsonify(aluno_dict), 200
-        else:
-            return jsonify({'erro': 'Aluno não encontrado'}), 404
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
-
-@app.route('/api/alunos', methods=['POST'])
-@jwt_required()
-def criar_aluno():
-    """Cria um novo aluno"""
-    try:
-        import base64
-        
-        user_id = int(get_jwt_identity())
-        
-        # Validar permissão
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem criar alunos'}), 403
-        
-        data = request.json
-        
-        nome = data.get('nome', '').strip()
-        email = data.get('email', '').strip()
-        cpf = data.get('cpf', '').strip()
-        cpf_responsavel = data.get('cpf_responsavel', '').strip()
-        endereco = data.get('endereco', '').strip()
-        senha = data.get('senha', '').strip()
-        serie_id = data.get('serie_id')
-        data_nascimento = data.get('data_nascimento', '').strip()
-        responsavel = data.get('responsavel', '').strip()
-        telefone = data.get('telefone', '').strip()
-        foto_base64 = data.get('foto')
-        
-        if not all([nome, cpf, serie_id]):
-            return jsonify({'erro': 'Nome, CPF e série são obrigatórios'}), 400
-        
-        # Processar foto se fornecida
-        nome_foto = None
-        if foto_base64:
-            try:
-                pasta_fotos = 'fotos_alunos'
-                if not os.path.exists(pasta_fotos):
-                    os.makedirs(pasta_fotos)
-                
-                timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-                nome_arquivo = f"{cpf.replace('.', '').replace('-', '')}_{timestamp}.png"
-                caminho_foto = os.path.join(pasta_fotos, nome_arquivo)
-                
-                if foto_base64.startswith('data:image'):
-                    foto_base64 = foto_base64.split(',')[1]
-                
-                foto_bytes = base64.b64decode(foto_base64)
-                with open(caminho_foto, 'wb') as f:
-                    f.write(foto_bytes)
-                
-                nome_foto = nome_arquivo
-            except Exception as e:
-                print(f'Erro ao salvar foto: {e}')
-        
-        id_novo = db.adicionar_aluno(nome, email, cpf, cpf_responsavel, endereco, senha, serie_id, 
-                                      data_nascimento, responsavel, telefone, nome_foto)
-        
-        if id_novo:
-            cursor = db.conexao().cursor()
-            cursor.execute('SELECT matricula FROM alunos WHERE id = ?', (id_novo,))
-            aluno = cursor.fetchone()
-            matricula = aluno['matricula'] if aluno else None
-            
-            return jsonify({
-                'sucesso': True,
-                'id': id_novo,
-                'matricula': matricula,
-                'mensagem': f'Aluno {nome} cadastrado com sucesso. Matrícula: {matricula}'
-            }), 201
-        else:
-            return jsonify({'erro': 'Erro ao cadastrar aluno'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': f'Erro ao criar aluno: {str(e)}'}), 500
-
-@app.route('/api/alunos/<int:aluno_id>', methods=['PUT'])
-@jwt_required()
-def editar_aluno(aluno_id):
-    """Edita dados de um aluno"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Validar permissão - apenas admin pode editar
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem editar alunos'}), 403
-        
-        data = request.get_json(silent=True) or {}
-        
-        resultado = db.atualizar_aluno(
-            aluno_id,
-            nome=data.get('nome'),
-            email=data.get('email'),
-            cpf=data.get('cpf'),
-            cpf_responsavel=data.get('cpf_responsavel'),
-            endereco=data.get('endereco'),
-            serie_id=data.get('serie_id'),
-            data_nascimento=data.get('data_nascimento'),
-            responsavel=data.get('responsavel'),
-            telefone=data.get('telefone')
-        )
-        
-        if resultado:
-            return jsonify({'sucesso': True, 'mensagem': 'Aluno atualizado com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao atualizar aluno ou nenhum campo foi alterado'}), 400
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
-
-@app.route('/api/alunos/<int:aluno_id>', methods=['DELETE'])
-@jwt_required()
-def deletar_aluno(aluno_id):
-    """Deleta um aluno (apenas admin)"""
-    try:
-        user_id = int(get_jwt_identity())
-        
-        # Validar permissão - apenas admin pode deletar
-        if not db.usuario_eh_admin(str(user_id)):
-            return jsonify({'erro': 'Apenas administradores podem deletar alunos'}), 403
-        
-        data = request.get_json(silent=True, force=True) or {}
-        motivo = data.get('motivo', 'Exclusão solicitada pelo administrador')
-        
-        if db.excluir_aluno(aluno_id, motivo):
-            return jsonify({'sucesso': True, 'mensagem': 'Aluno deletado com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao deletar aluno ou aluno não encontrado'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
-
-# ===== ROTAS DE FREQUÊNCIA =====
-
-@app.route('/api/frequencia', methods=['GET'])
-@jwt_required()
-def listar_frequencia():
-    """Lista frequências, opcionalmente filtradas por série"""
-    try:
-        user_id = int(get_jwt_identity())
-        serie_id = request.args.get('serie_id', type=int)
-        
-        if serie_id:
-            # Validar acesso
-            if not db.professor_pode_acessar_turma(user_id, serie_id):
-                return jsonify({'erro': 'Acesso negado'}), 403
-        
-        if serie_id:
-            conn = db.conexao()
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT f.* FROM frequencia f
-                JOIN alunos a ON f.aluno_id = a.id
-                WHERE a.serie_id = ?
-                ORDER BY f.data DESC
-            ''', (serie_id,))
-            frequencias = cursor.fetchall()
-            conn.close()
-            return jsonify([dict(f) for f in frequencias]), 200
-        else:
-            conn = db.conexao()
-            cursor = conn.cursor()
-            cursor.execute('SELECT * FROM frequencia ORDER BY data DESC')
-            frequencias = cursor.fetchall()
-            conn.close()
-            return jsonify([dict(f) for f in frequencias]), 200
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
-
-@app.route('/api/frequencia', methods=['POST'])
-@jwt_required()
-def registrar_frequencia():
-    """Registra a frequência de um aluno"""
-    try:
-        user_id = int(get_jwt_identity())
-        data = request.json
-        
-        aluno_id = data.get('aluno_id')
-        data_freq = data.get('data')
-        presente = data.get('presente', True)
-        observacao = data.get('observacao', '').strip()
-        
-        if not aluno_id or not data_freq:
-            return jsonify({'erro': 'ID do aluno e data são obrigatórios'}), 400
-        
-        id_novo = db.registrar_frequencia(aluno_id, data_freq, presente, observacao)
-        
-        if id_novo:
-            return jsonify({
-                'sucesso': True,
-                'id': id_novo,
-                'mensagem': 'Frequência registrada com sucesso'
-            }), 201
-        else:
-            return jsonify({'erro': 'Erro ao registrar frequência'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
-
-# ===== ROTAS DE NOTAS =====
 
 @app.route('/api/disciplinas-turma/<int:serie_id>', methods=['GET'])
-@jwt_required()
-def listar_disciplinas_professor_turma(serie_id):
-    """Lista as disciplinas que um professor leciona em uma turma específica"""
-    try:
-        professor_id = int(get_jwt_identity())
-        
-        # Verificar se o professor tem acesso à turma
-        if not db.professor_pode_acessar_turma(professor_id, serie_id):
-            return jsonify({'erro': 'Acesso negado'}), 403
-        
-        # Obter disciplinas do professor nessa turma
-        disciplinas = db.obter_disciplinas_professor_serie(professor_id, serie_id)
-        
-        if not disciplinas:
-            # Se não houver disciplinas específicas associadas, retornar disciplinas globais do professor
-            # (para compatibilidade com dados antigos)
-            disciplinas = db.obter_disciplinas_professor(professor_id)
-        
-        resultado = [{'id': d[0], 'nome': d[1]} for d in disciplinas]
-        return jsonify(resultado), 200
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+@requer_papel(*STAFF, 'professor')
+def listar_disciplinas_turma(serie_id):
+    u = g.usuario
+    if not pode_acessar_serie(u, serie_id):
+        return erro('Acesso negado', 403)
+    if u['tipo'] == 'professor':
+        nomes = set(db.disciplinas_permitidas_professor(u['id'], serie_id))
+        disciplinas = [d for d in db.listar_disciplinas() if d['nome'] in nomes]
+    else:
+        disciplinas = db.listar_disciplinas()
+    return jsonify([{'id': d['id'], 'nome': d['nome']} for d in disciplinas]), 200
+
+
+# ===== ALUNOS =====
+
+def _dados_aluno(dados, criacao):
+    campos = {}
+    if criacao or 'nome' in dados:
+        campos['nome'] = texto(dados, 'nome', 150, criacao, 'Nome')
+    if 'email' in dados:
+        campos['email'] = email_valido(texto(dados, 'email', 150).lower(), obrigatorio=False)
+    if criacao or 'cpf' in dados:
+        campos['cpf'] = cpf_formatado(texto(dados, 'cpf', 20), obrigatorio=criacao)
+    if 'cpf_responsavel' in dados:
+        campos['cpf_responsavel'] = cpf_formatado(texto(dados, 'cpf_responsavel', 20),
+                                                  rotulo='CPF do responsável')
+    for campo, maximo in (('endereco', 250), ('responsavel', 150), ('telefone', 30)):
+        if campo in dados:
+            campos[campo] = texto(dados, campo, maximo)
+    if 'data_nascimento' in dados:
+        campos['data_nascimento'] = data_iso(dados.get('data_nascimento'), 'Data de nascimento')
+    if criacao or dados.get('serie_id') not in (None, ''):
+        campos['serie_id'] = inteiro(dados.get('serie_id'), 'Série')
+    return campos
+
+
+@app.route('/api/alunos', methods=['GET'])
+@requer_papel(*STAFF, 'professor')
+def listar_alunos():
+    u = g.usuario
+    serie_id = request.args.get('serie_id', type=int)
+    # Alunos transferidos/egressos só aparecem quando pedidos (ex.: emissão de histórico)
+    situacao = request.args.get('situacao', 'ativo')
+    situacao = None if situacao == 'todos' else situacao
+    if serie_id is not None:
+        if not pode_acessar_serie(u, serie_id):
+            return erro('Acesso negado a esta série', 403)
+        return jsonify(db.listar_alunos(serie_id, situacao=situacao)), 200
+    if u['tipo'] == 'professor':
+        series = [s['id'] for s in db.obter_series_professor(u['id'], somente_abertas=True)]
+        return jsonify(db.listar_alunos(series_ids=series, situacao='ativo')), 200
+    return jsonify(db.listar_alunos(situacao=situacao)), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>', methods=['GET'])
+@requer_papel(*STAFF, 'professor', 'aluno')
+def obter_aluno(aluno_id):
+    aluno = db.obter_aluno_por_id(aluno_id)
+    if not aluno:
+        return erro('Aluno não encontrado', 404)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    return jsonify(aluno), 200
+
+
+@app.route('/api/alunos', methods=['POST'])
+@requer_papel(*GESTAO)
+def criar_aluno():
+    dados = corpo_json()
+    campos = _dados_aluno(dados, criacao=True)
+    senha = texto(dados, 'senha', 128)
+    mensagem = validar_senha(senha, config.SENHA_MIN_LENGTH_ALUNO)
+    if mensagem:
+        return erro(mensagem)
+    foto = salvar_foto(dados['foto']) if dados.get('foto') else None
+    resultado = db.adicionar_aluno(
+        campos['nome'], campos.get('email', ''), campos['cpf'], campos.get('cpf_responsavel', ''),
+        campos.get('endereco', ''), senha, campos['serie_id'], campos.get('data_nascimento', ''),
+        campos.get('responsavel', ''), campos.get('telefone', ''), foto,
+        permitir_excedente=booleano(dados.get('permitir_excedente', False)))
+    auditar('criar_aluno', 'alunos', resultado['id'], resultado['matricula'])
+    return jsonify({'sucesso': True, 'id': resultado['id'], 'matricula': resultado['matricula'],
+                    'mensagem': f"Aluno {campos['nome']} cadastrado com sucesso. Matrícula: {resultado['matricula']}"}), 201
+
+
+@app.route('/api/alunos/<int:aluno_id>', methods=['PUT'])
+@requer_papel(*GESTAO)
+def editar_aluno(aluno_id):
+    dados = corpo_json()
+    campos = _dados_aluno(dados, criacao=False)
+    senha = texto(dados, 'senha', 128)
+    if senha:
+        mensagem = validar_senha(senha, config.SENHA_MIN_LENGTH_ALUNO)
+        if mensagem:
+            return erro(mensagem)
+        campos['senha'] = senha
+    if dados.get('foto'):
+        campos['foto'] = salvar_foto(dados['foto'])
+    if not db.atualizar_aluno(aluno_id, permitir_excedente=booleano(dados.get('permitir_excedente', False)),
+                              **campos):
+        return erro('Aluno não encontrado ou nada para alterar', 404)
+    auditar('editar_aluno', 'alunos', aluno_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Aluno atualizado com sucesso'}), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>', methods=['DELETE'])
+@requer_papel(*GESTAO)
+def deletar_aluno(aluno_id):
+    motivo = texto(request.get_json(silent=True) or {}, 'motivo', 250) or 'Exclusão solicitada pela administração'
+    if not db.excluir_aluno(aluno_id, motivo):
+        return erro('Aluno não encontrado', 404)
+    auditar('excluir_aluno', 'alunos', aluno_id, motivo)
+    return jsonify({'sucesso': True, 'mensagem': 'Aluno movido para o arquivo morto'}), 200
+
+
+# ===== ARQUIVO MORTO =====
+
+@app.route('/api/arquivo-morto', methods=['GET'])
+@requer_papel(*GESTAO)
+def listar_arquivo_morto():
+    return jsonify(db.listar_arquivo_morto()), 200
+
+
+@app.route('/api/arquivo-morto/restaurar/<string:entidade>/<int:registro_id>', methods=['POST'])
+@requer_papel(*GESTAO)
+def restaurar_arquivo_morto(entidade, registro_id):
+    if entidade not in ('professor', 'aluno'):
+        return erro('Tipo inválido')
+    restaurar = db.restaurar_professor if entidade == 'professor' else db.restaurar_aluno
+    if not restaurar(registro_id):
+        return erro('Registro não encontrado no arquivo morto', 404)
+    auditar(f'restaurar_{entidade}', f'{entidade}s', registro_id)
+    return jsonify({'sucesso': True, 'mensagem': f'{entidade.capitalize()} restaurado com sucesso'}), 200
+
+
+# ===== FREQUÊNCIA =====
+
+@app.route('/api/frequencia', methods=['GET'])
+@requer_papel(*STAFF, 'professor')
+def listar_frequencia():
+    u = g.usuario
+    serie_id = request.args.get('serie_id', type=int)
+    if u['tipo'] == 'professor':
+        if serie_id is None:
+            return erro('Informe a série (serie_id)')
+        if not pode_acessar_serie(u, serie_id):
+            return erro('Acesso negado', 403)
+    return jsonify(db.listar_frequencia(serie_id)), 200
+
+
+@app.route('/api/frequencia/<int:aluno_id>', methods=['GET'])
+@requer_papel(*STAFF, 'professor', 'aluno')
+def frequencia_do_aluno(aluno_id):
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    ano = ano_do_filtro(aluno)
+    if ano:
+        return jsonify(db.obter_frequencia_aluno(aluno_id, *db.intervalo_ano_letivo(ano))), 200
+    return jsonify(db.obter_frequencia_aluno(aluno_id)), 200
+
+
+@app.route('/api/frequencia', methods=['POST'])
+@requer_papel(*PEDAGOGICO, 'professor')
+def registrar_frequencia():
+    dados = corpo_json()
+    aluno = aluno_ou_404(inteiro(dados.get('aluno_id'), 'Aluno'))
+    if not pode_acessar_serie(g.usuario, aluno['serie_id']):
+        return erro('Acesso negado a esta turma', 403)
+    data = data_iso(dados.get('data'), 'Data', obrigatorio=True)
+    bloqueio = bloqueio_lancamento(aluno['serie_id'], data=data)
+    if bloqueio:
+        return bloqueio
+    freq_id = db.registrar_frequencia(aluno['id'], data, booleano(dados.get('presente', True)),
+                                      texto(dados, 'observacao', 200))
+    auditar('registrar_frequencia', 'alunos', aluno['id'], data)
+    return jsonify({'sucesso': True, 'id': freq_id, 'mensagem': 'Frequência registrada com sucesso'}), 201
+
+
+# ===== NOTAS =====
 
 @app.route('/api/notas', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor')
 def listar_notas():
-    """Lista notas, opcionalmente filtradas por série"""
-    try:
-        user_id = int(get_jwt_identity())
-        serie_id = request.args.get('serie_id', type=int)
-        
-        if serie_id:
-            if not db.professor_pode_acessar_turma(user_id, serie_id):
-                return jsonify({'erro': 'Acesso negado'}), 403
-            
-            # Obter disciplinas que o professor leciona nessa turma
-            disciplinas = db.obter_disciplinas_professor_serie(user_id, serie_id)
-            disciplinas_ids = [d[0] for d in disciplinas]
-            
-            conn = db.conexao()
-            cursor = conn.cursor()
-            
-            # Se tem disciplinas específicas associadas, filtrar por elas
-            if disciplinas_ids:
-                placeholders = ','.join(['?'] * len(disciplinas_ids))
-                cursor.execute(f'''
-                    SELECT n.* FROM notas n
-                    JOIN alunos a ON n.aluno_id = a.id
-                    JOIN disciplinas d ON n.disciplina = d.nome
-                    WHERE a.serie_id = ? AND d.id IN ({placeholders})
-                    ORDER BY n.bimestre, d.nome, a.nome
-                ''', [serie_id] + disciplinas_ids)
-            else:
-                # Compatibilidade: se não tem disciplinas específicas, retornar todas (comportamento antigo)
-                cursor.execute('''
-                    SELECT n.* FROM notas n
-                    JOIN alunos a ON n.aluno_id = a.id
-                    WHERE a.serie_id = ?
-                    ORDER BY n.bimestre, a.nome
-                ''', (serie_id,))
-            
-            notas = cursor.fetchall()
-            conn.close()
-            return jsonify([dict(n) for n in notas]), 200
-        else:
-            conn = db.conexao()
-            cursor = conn.cursor()
-            cursor.execute('SELECT * FROM notas ORDER BY bimestre, aluno_id')
-            notas = cursor.fetchall()
-            conn.close()
-            return jsonify([dict(n) for n in notas]), 200
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    u = g.usuario
+    serie_id = request.args.get('serie_id', type=int)
+    disciplinas = None
+    if u['tipo'] == 'professor':
+        if serie_id is None:
+            return erro('Informe a série (serie_id)')
+        if not pode_acessar_serie(u, serie_id):
+            return erro('Acesso negado', 403)
+        disciplinas = db.disciplinas_permitidas_professor(u['id'], serie_id)
+    return jsonify(db.listar_notas(serie_id, disciplinas)), 200
+
+
+@app.route('/api/notas/<int:aluno_id>', methods=['GET'])
+@requer_papel(*STAFF, 'professor', 'aluno')
+def notas_do_aluno(aluno_id):
+    u = g.usuario
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(u, aluno):
+        return erro('Acesso negado', 403)
+    ano = ano_do_filtro(aluno)
+    notas = db.obter_notas_aluno(aluno_id, ano_letivo_id=ano['id'] if ano else None)
+    if u['tipo'] == 'professor':
+        permitidas = {d.casefold() for d in db.disciplinas_permitidas_professor(u['id'], aluno['serie_id'])}
+        notas = [n for n in notas if n['disciplina'].casefold() in permitidas]
+    return jsonify(notas), 200
+
 
 @app.route('/api/notas', methods=['POST'])
-@jwt_required()
+@requer_papel(*PEDAGOGICO, 'professor')
 def registrar_nota():
-    """Registra uma nota para um aluno com AVM, AVB, REC"""
-    try:
-        user_id = int(get_jwt_identity())
-        data = request.json
-        
-        aluno_id = data.get('aluno_id')
-        professor_id = data.get('professor_id')
-        disciplina = data.get('disciplina', '').strip()
-        bimestre = data.get('bimestre')
-        observacao = data.get('observacao', '').strip()
-        
-        # Novos campos
-        avm = data.get('avm')
-        avb = data.get('avb')
-        rec = data.get('rec')
-        nota = data.get('nota')
-        
-        # Validação: precisa de aluno_id, professor_id, disciplina, bimestre
-        # E deve ter OU (avm e avb) OU nota
-        if not all([aluno_id, professor_id, disciplina, bimestre]):
-            return jsonify({'erro': 'Campos obrigatórios: aluno_id, professor_id, disciplina, bimestre'}), 400
-        
-        if (avm is None or avb is None) and nota is None:
-            return jsonify({'erro': 'Forneça AVM e AVB, ou nota'}), 400
-        
-        # Converter para float se fornecido
-        avm = float(avm) if avm is not None else None
-        avb = float(avb) if avb is not None else None
-        rec = float(rec) if rec is not None else None
-        nota = float(nota) if nota is not None else None
-        
-        id_novo = db.registrar_nota(aluno_id, professor_id, disciplina, nota, bimestre, observacao, avm, avb, rec)
-        
-        if id_novo:
-            return jsonify({
-                'sucesso': True,
-                'id': id_novo,
-                'mensagem': 'Nota registrada com sucesso'
-            }), 201
-        else:
-            return jsonify({'erro': 'Erro ao registrar nota'}), 400
-    
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    u = g.usuario
+    dados = corpo_json()
+    aluno = aluno_ou_404(inteiro(dados.get('aluno_id'), 'Aluno'))
+    disciplina = texto(dados, 'disciplina', 100, True, 'Disciplina')
+    bimestre = inteiro(dados.get('bimestre'), 'Bimestre')
+    if bimestre not in config.BIMESTRES:
+        return erro('Bimestre inválido')
+    avm, avb, rec = (nota_valida(dados.get(c), c.upper()) for c in ('avm', 'avb', 'rec'))
+    nota = nota_valida(dados.get('nota'), 'Nota')
+    if avm is None and avb is None and rec is None and nota is None:
+        return erro('Informe AVM, AVB, REC ou nota')
+    if u['tipo'] == 'professor':
+        if not pode_acessar_serie(u, aluno['serie_id']):
+            return erro('Acesso negado a esta turma', 403)
+        permitidas = {d.casefold() for d in db.disciplinas_permitidas_professor(u['id'], aluno['serie_id'])}
+        if disciplina.casefold() not in permitidas:
+            return erro('Você não leciona esta disciplina nesta turma', 403)
+        professor_id = u['id']
+    elif dados.get('professor_id') not in (None, ''):
+        professor_id = inteiro(dados.get('professor_id'), 'Professor')
+        if not db.obter_professor_por_id(professor_id):
+            return erro('Professor não encontrado', 404)
+    else:
+        # Coordenação corrigindo/lançando: mantém quem lançou a nota ou o professor da disciplina na turma
+        turma = db.obter_serie_por_id(aluno['serie_id'])
+        professor_id = db.inferir_professor_nota(aluno['id'], aluno['serie_id'], disciplina, bimestre,
+                                                 turma['ano_letivo_id'] if turma else None)
+        if not professor_id:
+            return erro('Não há professor vinculado a esta disciplina na turma. Informe o professor (professor_id).')
 
-# ===== ROTAS DE ESTATÍSTICAS =====
+    bloqueio = bloqueio_lancamento(aluno['serie_id'], bimestre=bimestre)
+    if bloqueio:
+        return bloqueio
+
+    nota_id = db.registrar_nota(aluno['id'], professor_id, disciplina, nota, bimestre,
+                                texto(dados, 'observacao', 250), avm, avb, rec)
+    auditar('registrar_nota', 'alunos', aluno['id'], f'{disciplina} B{bimestre}')
+    return jsonify({'sucesso': True, 'id': nota_id, 'mensagem': 'Nota registrada com sucesso'}), 201
+
+
+# ===== ESTATÍSTICAS =====
 
 @app.route('/api/estatisticas', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF)
 def obter_estatisticas():
-    """Obtém estatísticas gerais"""
-    try:
-        stats = db.obter_estatisticas()
-        return jsonify(stats), 200
-    except Exception as e:
-        return jsonify({'erro': str(e)}), 500
+    return jsonify(db.obter_estatisticas()), 200
 
-# ===== TRATAMENTO DE ERROS =====
 
-@app.errorhandler(404)
-def nao_encontrado(erro):
-    return jsonify({'erro': 'Rota não encontrada'}), 404
-
-@app.errorhandler(500)
-def erro_servidor(erro):
-    return jsonify({'erro': 'Erro interno do servidor'}), 500
-
-@app.errorhandler(401)
-def nao_autorizado(erro):
-    return jsonify({'erro': 'Não autorizado. Token JWT inválido ou expirado'}), 401
-
-@app.errorhandler(403)
-def acesso_negado(erro):
-    return jsonify({'erro': 'Acesso negado'}), 403
-
-# ===== ROTAS PARA DASHBOARD DO ALUNO =====
+# ===== DASHBOARD DO ALUNO =====
 
 @app.route('/api/aluno/atividades', methods=['GET'])
-@jwt_required()
+@requer_papel('aluno')
 def obter_atividades_aluno():
-    """Retorna atividades agendadas para o aluno"""
-    try:
-        identity = get_jwt_identity()
-        aluno_id = int(identity) if identity != '0' else None
-        
-        if not aluno_id or aluno_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        # Buscar informações do aluno (incluindo série)
-        aluno = db.obter_aluno_por_id(aluno_id)
-        if not aluno:
-            return jsonify({'erro': 'Aluno não encontrado'}), 404
-        
-        serie_id = aluno[3]  # serie_id está na posição 3
-        
-        # Buscar atividades para a série do aluno
-        atividades = db.obter_atividades_turma(serie_id)
-        
-        return jsonify([dict(a) for a in atividades]), 200
-    except Exception as e:
-        print(f'Erro ao obter atividades: {str(e)}')
-        return jsonify({'erro': 'Erro ao obter atividades'}), 500
+    aluno = aluno_ou_404(g.usuario['id'])
+    return jsonify(db.obter_atividades_turma(aluno['serie_id'])), 200
+
 
 @app.route('/api/aluno/frequencia', methods=['GET'])
-@jwt_required()
+@requer_papel('aluno')
 def obter_frequencia_aluno():
-    """Retorna frequência do aluno agregada por mês"""
-    try:
-        identity = get_jwt_identity()
-        aluno_id = int(identity) if identity != '0' else None
-        
-        if not aluno_id or aluno_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        # Verificar se aluno existe
-        aluno = db.obter_aluno_por_id(aluno_id)
-        if not aluno:
-            return jsonify({'erro': 'Aluno não encontrado'}), 404
-        
-        # Buscar frequência
-        frequencia = db.obter_frequencia_aluno(aluno_id)
-        
-        # Agrupar por mês
-        frequencia_por_mes = {}
-        for f in frequencia:
-            data = f[2]  # f[2] é a data
-            observacao = f[4]  # f[4] é a observação
-            mes_ano = data[:7]  # formato YYYY-MM
-            
-            # Ignorar registros de SEM_AULA ou FERIADO
-            if observacao and ('SEM_AULA' in observacao or 'FERIADO' in observacao):
-                continue
-            
-            if mes_ano not in frequencia_por_mes:
-                frequencia_por_mes[mes_ano] = {
-                    'mes': mes_ano,
-                    'dias_uteis': 0,
-                    'faltas': 0,
-                    'presencas': 0,
-                    'percentual': 0
-                }
-            
-            # Apenas contar se é dia útil
-            if eh_dia_util(data):
-                frequencia_por_mes[mes_ano]['dias_uteis'] += 1
-                if f[3]:  # f[3] é presente (true/false)
-                    frequencia_por_mes[mes_ano]['presencas'] += 1
-                else:
-                    frequencia_por_mes[mes_ano]['faltas'] += 1
-        
-        # Calcular percentuais
-        resultado = []
-        total_dias_uteis = 0
-        total_faltas = 0
-        
-        for mes_ano in sorted(frequencia_por_mes.keys()):
-            dados = frequencia_por_mes[mes_ano]
-            if dados['dias_uteis'] > 0:
-                dados['percentual'] = round((dados['presencas'] / dados['dias_uteis']) * 100, 1)
-                total_dias_uteis += dados['dias_uteis']
-                total_faltas += dados['faltas']
-                resultado.append(dados)
-        
-        # Calcular percentual geral
-        percentual_geral = 0
-        if total_dias_uteis > 0:
-            percentual_geral = round(((total_dias_uteis - total_faltas) / total_dias_uteis) * 100, 1)
-        
-        return jsonify({
-            'resumo': {
-                'dias_uteis_totais': total_dias_uteis,
-                'faltas_totais': total_faltas,
-                'percentual_geral': percentual_geral
-            },
-            'por_mes': resultado
-        }), 200
-    except Exception as e:
-        print(f'Erro ao obter frequência: {str(e)}')
-        return jsonify({'erro': 'Erro ao obter frequência'}), 500
+    aluno = aluno_ou_404(g.usuario['id'])
+    ano = ano_do_filtro(aluno)
+    registros = (db.obter_frequencia_aluno(aluno['id'], *db.intervalo_ano_letivo(ano)) if ano
+                 else db.obter_frequencia_aluno(aluno['id']))
+    por_mes = {}
+    for registro in registros:
+        observacao = registro.get('observacao') or ''
+        if 'SEM_AULA' in observacao or 'FERIADO' in observacao or not eh_dia_util(registro['data']):
+            continue
+        mes = por_mes.setdefault(registro['data'][:7], {'mes': registro['data'][:7], 'dias_uteis': 0,
+                                                        'faltas': 0, 'presencas': 0, 'percentual': 0})
+        mes['dias_uteis'] += 1
+        mes['presencas' if registro['presente'] else 'faltas'] += 1
+
+    resultado, total_dias, total_faltas = [], 0, 0
+    for chave in sorted(por_mes):
+        mes = por_mes[chave]
+        mes['percentual'] = round(mes['presencas'] / mes['dias_uteis'] * 100, 1)
+        total_dias += mes['dias_uteis']
+        total_faltas += mes['faltas']
+        resultado.append(mes)
+    percentual = round((total_dias - total_faltas) / total_dias * 100, 1) if total_dias else 0
+    return jsonify({'resumo': {'dias_uteis_totais': total_dias, 'faltas_totais': total_faltas,
+                               'percentual_geral': percentual}, 'por_mes': resultado}), 200
+
 
 @app.route('/api/aluno/notas', methods=['GET'])
-@jwt_required()
+@requer_papel('aluno')
 def obter_notas_aluno():
-    """Retorna notas do aluno com informações detalhadas"""
-    try:
-        identity = get_jwt_identity()
-        aluno_id = int(identity) if identity != '0' else None
-        
-        if not aluno_id or aluno_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        # Verificar se aluno existe
-        aluno = db.obter_aluno_por_id(aluno_id)
-        if not aluno:
-            return jsonify({'erro': 'Aluno não encontrado'}), 404
-        
-        # Buscar notas
-        notas = db.obter_notas_aluno(aluno_id)
-        
-        resultado = []
-        for n in notas:
-            # Estrutura da tupla: 0=id, 1=aluno_id, 2=professor_id, 3=disciplina, 4=nota,
-            # 5=bimestre, 6=data_registro, 7=observacao, 8=avm, 9=avb, 10=rec, 11=mb, ..., professor_nome
-            professor_nome = n[-1] if n[-1] else 'Não definido'
-            
-            resultado.append({
-                'id': n[0],
-                'disciplina': n[3],
-                'bimestre': n[5],
-                'avm': n[8],  # Avaliação Mensal
-                'avb': n[9],  # Avaliação Bimestral
-                'rec': n[10],  # Recuperação
-                'mb': n[11],   # Média Bimestral
-                'observacao': n[7],
-                'professor_nome': professor_nome
-            })
-        
-        return jsonify(resultado), 200
-    except Exception as e:
-        print(f'Erro ao obter notas: {str(e)}')
-        return jsonify({'erro': 'Erro ao obter notas'}), 500
+    aluno = aluno_ou_404(g.usuario['id'])
+    ano = ano_do_filtro(aluno)
+    return jsonify([{
+        'id': n['id'], 'disciplina': n['disciplina'], 'bimestre': n['bimestre'], 'avm': n['avm'],
+        'avb': n['avb'], 'rec': n['rec'], 'mb': n['mb'], 'observacao': n['observacao'],
+        'professor_nome': n['professor_nome'] or 'Não definido',
+    } for n in db.obter_notas_aluno(aluno['id'], ano_letivo_id=ano['id'] if ano else None)]), 200
 
-# ===== ROTAS DE ATIVIDADES =====
+
+# ===== ATIVIDADES =====
 
 @app.route('/api/atividades', methods=['GET'])
-@jwt_required()
+@requer_papel(*STAFF, 'professor', 'aluno')
 def obter_atividades():
-    """Retorna atividades de uma turma (para o aluno ver)"""
-    try:
-        identity = get_jwt_identity()
-        aluno_id = int(identity) if identity != '0' else None
-        
-        if not aluno_id or aluno_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        # Obter aluno e sua série
-        aluno = db.obter_aluno_por_id(aluno_id)
-        if not aluno:
-            return jsonify({'erro': 'Aluno não encontrado'}), 404
-        
-        serie_id = aluno[8]  # serie_id está na posição 8 da tupla
-        
-        # Obter atividades da turma
-        atividades = db.obter_atividades_turma(serie_id)
-        
-        resultado = []
-        for ativ in atividades:
-            resultado.append({
-                'id': ativ[0],
-                'titulo': ativ[3],
-                'descricao': ativ[4],
-                'data_criacao': ativ[5],
-                'data_entrega': ativ[6],
-                'professor': ativ[9]
-            })
-        
-        return jsonify(resultado), 200
-    except Exception as e:
-        print(f'Erro ao obter atividades: {str(e)}')
-        return jsonify({'erro': 'Erro ao obter atividades'}), 500
+    u = g.usuario
+    if u['tipo'] == 'aluno':
+        serie_id = aluno_ou_404(u['id'])['serie_id']
+    else:
+        serie_id = request.args.get('serie_id', type=int)
+        if serie_id is None:
+            return erro('Informe a série (serie_id)')
+        if not pode_acessar_serie(u, serie_id):
+            return erro('Acesso negado', 403)
+    return jsonify([{
+        'id': a['id'], 'serie_id': a['serie_id'], 'titulo': a['titulo'], 'descricao': a['descricao'],
+        'data_criacao': a['data_criacao'], 'data_entrega': a['data_entrega'],
+        'hora_inicio': a['hora_inicio'], 'hora_fim': a['hora_fim'], 'tipo': a['tipo'],
+        'professor_id': a['professor_id'], 'professor': a['professor_nome'] or 'Não definido',
+    } for a in db.obter_atividades_turma(serie_id)]), 200
+
+
+def _pode_alterar_atividade(usuario, atividade):
+    if usuario['tipo'] in PEDAGOGICO:
+        return True
+    return usuario['tipo'] == 'professor' and atividade['professor_id'] == usuario['id']
+
+
+def _horario(dados, campo, rotulo):
+    valor = texto(dados, campo, 5)
+    if valor and not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', valor):
+        raise ErroNegocio(f'{rotulo} inválida (use HH:MM)')
+    return valor
+
+
+def _data_da_atividade(data_entrega, data_criacao):
+    """A data que define o bimestre da atividade: a do evento; sem ela, a de criação (ou hoje)."""
+    return data_entrega or data_criacao or datetime.now().strftime('%Y-%m-%d')
+
 
 @app.route('/api/atividades', methods=['POST'])
-@jwt_required()
+@requer_papel(*PEDAGOGICO, 'professor')
 def criar_atividade():
-    """Cria uma nova atividade (professor)"""
-    try:
-        identity = get_jwt_identity()
-        professor_id = int(identity) if identity != '0' else None
-        
-        if not professor_id or professor_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        data = request.get_json(silent=True) or {}
-        serie_id = data.get('serie_id')
-        titulo = data.get('titulo', '').strip()
-        descricao = data.get('descricao', '').strip()
-        data_criacao = data.get('data_criacao')
-        data_entrega = data.get('data_entrega')
-        
-        if not serie_id or not titulo:
-            return jsonify({'erro': 'Série e título são obrigatórios'}), 400
-        
-        atividade_id = db.criar_atividade(serie_id, professor_id, titulo, descricao, data_criacao, data_entrega)
-        
-        if atividade_id:
-            return jsonify({'sucesso': True, 'id': atividade_id, 'mensagem': 'Atividade criada com sucesso'}), 201
-        else:
-            return jsonify({'erro': 'Erro ao criar atividade'}), 500
-    except Exception as e:
-        print(f'Erro ao criar atividade: {str(e)}')
-        return jsonify({'erro': 'Erro ao criar atividade'}), 500
+    u = g.usuario
+    dados = corpo_json()
+    serie_id = inteiro(dados.get('serie_id'), 'Série')
+    titulo = texto(dados, 'titulo', 150, True, 'Título')
+    if not db.obter_serie_por_id(serie_id):
+        return erro('Série não encontrada', 404)
+    if u['tipo'] == 'professor':
+        if not pode_acessar_serie(u, serie_id):
+            return erro('Acesso negado a esta turma', 403)
+        professor_id = u['id']
+    else:
+        professor_id = inteiro(dados.get('professor_id'), 'Professor')
+        if not db.obter_professor_por_id(professor_id):
+            return erro('Professor não encontrado', 404)
+    data_criacao = data_iso(dados.get('data_criacao'), 'Data de criação')
+    data_entrega = data_iso(dados.get('data_entrega'), 'Data de entrega')
+    hora_inicio, hora_fim = _horario(dados, 'hora_inicio', 'Hora de início'), _horario(dados, 'hora_fim', 'Hora de fim')
+    bloqueio = bloqueio_lancamento(serie_id, data=_data_da_atividade(data_entrega, data_criacao))
+    if bloqueio:
+        return bloqueio
+    atividade_id = db.criar_atividade(
+        serie_id, professor_id, titulo, texto(dados, 'descricao', 2000), data_criacao, data_entrega,
+        hora_inicio, hora_fim, texto(dados, 'tipo', 30))
+    auditar('criar_atividade', 'atividades', atividade_id)
+    return jsonify({'sucesso': True, 'id': atividade_id, 'mensagem': 'Atividade criada com sucesso'}), 201
 
-@app.route('/api/atividades/<int:atividade_id>', methods=['DELETE'])
-@jwt_required()
-def deletar_atividade(atividade_id):
-    """Deleta uma atividade (professor)"""
-    try:
-        identity = get_jwt_identity()
-        professor_id = int(identity) if identity != '0' else None
-        
-        if not professor_id or professor_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        if db.excluir_atividade(atividade_id):
-            return jsonify({'sucesso': True, 'mensagem': 'Atividade excluída'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao excluir atividade'}), 500
-    except Exception as e:
-        print(f'Erro ao excluir atividade: {str(e)}')
-        return jsonify({'erro': 'Erro ao excluir atividade'}), 500
 
 @app.route('/api/atividades/<int:atividade_id>', methods=['PUT'])
-@jwt_required()
+@requer_papel(*PEDAGOGICO, 'professor')
 def atualizar_atividade(atividade_id):
-    """Atualiza uma atividade existente (professor)"""
+    atividade = db.obter_atividade_por_id(atividade_id)
+    if not atividade:
+        return erro('Atividade não encontrada', 404)
+    if not _pode_alterar_atividade(g.usuario, atividade):
+        return erro('Acesso negado', 403)
+    dados = corpo_json()
+    status = texto(dados, 'status', 20) if 'status' in dados else None
+    if status is not None and status not in ('ativa', 'concluida', 'cancelada'):
+        return erro('Status inválido')
+    nova_criacao = data_iso(dados.get('data_criacao'), 'Data de criação') if 'data_criacao' in dados else None
+    nova_entrega = data_iso(dados.get('data_entrega'), 'Data de entrega') if 'data_entrega' in dados else None
+    # Vale o prazo do bimestre da data atual da atividade e também o da nova data (se ela mudar)
+    for data in {_data_da_atividade(atividade['data_entrega'], atividade['data_criacao']),
+                 _data_da_atividade(nova_entrega or atividade['data_entrega'], nova_criacao or atividade['data_criacao'])}:
+        bloqueio = bloqueio_lancamento(atividade['serie_id'], data=data)
+        if bloqueio:
+            return bloqueio
+    db.atualizar_atividade(
+        atividade_id,
+        titulo=texto(dados, 'titulo', 150) or None if 'titulo' in dados else None,
+        descricao=texto(dados, 'descricao', 2000) if 'descricao' in dados else None,
+        data_criacao=nova_criacao or None, data_entrega=nova_entrega or None, status=status,
+        hora_inicio=_horario(dados, 'hora_inicio', 'Hora de início') if 'hora_inicio' in dados else None,
+        hora_fim=_horario(dados, 'hora_fim', 'Hora de fim') if 'hora_fim' in dados else None,
+        tipo=texto(dados, 'tipo', 30) if 'tipo' in dados else None)
+    auditar('editar_atividade', 'atividades', atividade_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Atividade atualizada com sucesso'}), 200
+
+
+@app.route('/api/atividades/<int:atividade_id>', methods=['DELETE'])
+@requer_papel(*PEDAGOGICO, 'professor')
+def deletar_atividade(atividade_id):
+    atividade = db.obter_atividade_por_id(atividade_id)
+    if not atividade:
+        return erro('Atividade não encontrada', 404)
+    if not _pode_alterar_atividade(g.usuario, atividade):
+        return erro('Acesso negado', 403)
+    bloqueio = bloqueio_lancamento(atividade['serie_id'],
+                                   data=_data_da_atividade(atividade['data_entrega'], atividade['data_criacao']))
+    if bloqueio:
+        return bloqueio
+    db.excluir_atividade(atividade_id)
+    auditar('excluir_atividade', 'atividades', atividade_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Atividade excluída com sucesso'}), 200
+
+
+# ===== PRAZOS DE LANÇAMENTO E REABERTURA =====
+
+@app.route('/api/series/<int:serie_id>/professores', methods=['GET'])
+@requer_papel(*STAFF, 'professor')
+def professores_da_turma(serie_id):
+    if not pode_acessar_serie(g.usuario, serie_id):
+        return erro('Acesso negado', 403)
+    return jsonify(db.professores_da_turma(serie_id)), 200
+
+
+@app.route('/api/prazos', methods=['GET'])
+@requer_papel(*STAFF, 'professor')
+def situacao_dos_prazos():
+    """Situação de cada bimestre para a turma (e para o professor logado): usada nos avisos do diário e da agenda."""
+    serie_id = request.args.get('serie_id', type=int)
+    if serie_id is None:
+        return erro('Informe a turma (serie_id)')
+    if not pode_acessar_serie(g.usuario, serie_id):
+        return erro('Acesso negado', 403)
+    professor_id = g.usuario['id'] if g.usuario['tipo'] == 'professor' else None
+    return jsonify({'sem_limite': g.usuario['tipo'] != 'professor',
+                    'prazos': db.situacao_prazos(serie_id, professor_id)}), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/prazos', methods=['GET'])
+@requer_papel(*PEDAGOGICO)
+def listar_prazos(ano_id):
+    if not db.obter_ano_letivo(ano_id):
+        return erro('Ano letivo não encontrado', 404)
+    return jsonify(db.listar_prazos(ano_id)), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/prazos', methods=['PUT'])
+@requer_papel(*PEDAGOGICO)
+def salvar_prazos(ano_id):
+    itens = corpo_json().get('prazos')
+    if not isinstance(itens, list) or not itens:
+        return erro('Informe a lista de prazos')
+    limpos = []
+    for item in itens:
+        if not isinstance(item, dict):
+            return erro('Prazo inválido')
+        limpos.append({
+            'bimestre': inteiro(item.get('bimestre'), 'Bimestre'),
+            'periodo_inicio': data_iso(item.get('periodo_inicio'), 'Início do bimestre') or None,
+            'periodo_fim': data_iso(item.get('periodo_fim'), 'Fim do bimestre') or None,
+            'lancamento_inicio': data_iso(item.get('lancamento_inicio'), 'Abertura do lançamento') or None,
+            'lancamento_fim': data_iso(item.get('lancamento_fim'), 'Fechamento do lançamento') or None})
+    db.salvar_prazos(ano_id, limpos)
+    auditar('salvar_prazos', 'anos_letivos', ano_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Prazos de lançamento salvos'}), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/prazos/gerar', methods=['POST'])
+@requer_papel(*PEDAGOGICO)
+def gerar_prazos(ano_id):
+    dados = request.get_json(silent=True) or {}
+    extra = numero(dados.get('dias_extra', 7), 'Dias extras', 0, 90, True)
+    itens = db.gerar_prazos_padrao(ano_id, extra, booleano(dados.get('substituir', False)))
+    auditar('gerar_prazos', 'anos_letivos', ano_id)
+    return jsonify({'sucesso': True, 'prazos': itens, 'mensagem': 'Prazos gerados a partir das datas do ano letivo'}), 201
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/reaberturas', methods=['POST'])
+@requer_papel(*PEDAGOGICO)
+def reabrir_prazo(ano_id):
+    dados = corpo_json()
+    bimestre = inteiro(dados.get('bimestre'), 'Bimestre')
+    reabertura_id = db.criar_reabertura(
+        ano_id, bimestre, data_iso(dados.get('ate'), 'Data limite', obrigatorio=True),
+        texto(dados, 'motivo', 300, True, 'Motivo'),
+        inteiro(dados['professor_id'], 'Professor') if dados.get('professor_id') not in (None, '') else None,
+        inteiro(dados['serie_id'], 'Turma') if dados.get('serie_id') not in (None, '') else None,
+        f"{g.usuario['tipo']}:{g.usuario['nome']}")
+    auditar('reabrir_prazo', 'anos_letivos', ano_id,
+            f"{bimestre}º bim até {dados.get('ate')} (prof {dados.get('professor_id') or 'todos'}): {dados.get('motivo')}")
+    return jsonify({'sucesso': True, 'id': reabertura_id, 'mensagem': 'Prazo reaberto'}), 201
+
+
+@app.route('/api/reaberturas/<int:reabertura_id>', methods=['DELETE'])
+@requer_papel(*PEDAGOGICO)
+def revogar_reabertura(reabertura_id):
+    if not db.revogar_reabertura(reabertura_id):
+        return erro('Reabertura não encontrada', 404)
+    auditar('revogar_reabertura', 'reaberturas_prazo', reabertura_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Reabertura encerrada'}), 200
+
+
+# ===== ANOS LETIVOS, NÍVEIS E GRADE CURRICULAR =====
+
+@app.route('/api/anos-letivos', methods=['GET'])
+@requer_papel(*STAFF)
+def listar_anos_letivos():
+    return jsonify(db.listar_anos_letivos()), 200
+
+
+@app.route('/api/anos-letivos', methods=['POST'])
+@requer_papel(*GESTAO)
+def criar_ano_letivo():
+    dados = corpo_json()
+    ano = inteiro(dados.get('ano'), 'Ano')
+    if not 2000 <= ano <= 2100:
+        return erro('Ano letivo inválido')
+    novo_id = db.criar_ano_letivo(ano, data_iso(dados.get('data_inicio'), 'Data de início'),
+                                  data_iso(dados.get('data_fim'), 'Data de fim'))
+    auditar('criar_ano_letivo', 'anos_letivos', novo_id, str(ano))
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': f'Ano letivo {ano} criado'}), 201
+
+
+@app.route('/api/anos-letivos/<int:ano_id>', methods=['PUT'])
+@requer_papel(*GESTAO)
+def editar_ano_letivo(ano_id):
+    dados = corpo_json()
+    inicio = data_iso(dados.get('data_inicio'), 'Data de início') if 'data_inicio' in dados else None
+    fim = data_iso(dados.get('data_fim'), 'Data de fim') if 'data_fim' in dados else None
+    if not db.atualizar_ano_letivo(ano_id, inicio, fim):
+        return erro('Ano letivo não encontrado', 404)
+    auditar('editar_ano_letivo', 'anos_letivos', ano_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Ano letivo atualizado'}), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/ativar', methods=['POST'])
+@requer_papel(*GESTAO)
+def ativar_ano_letivo(ano_id):
+    if not db.ativar_ano_letivo(ano_id):
+        return erro('Ano letivo não encontrado', 404)
+    auditar('ativar_ano_letivo', 'anos_letivos', ano_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Ano letivo ativado'}), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/encerrar', methods=['POST'])
+@requer_papel(*PEDAGOGICO)
+def encerrar_ano_letivo(ano_id):
+    forcar = booleano((request.get_json(silent=True) or {}).get('forcar', False))
+    resumo = db.encerrar_ano_letivo(ano_id, forcar)
+    auditar('encerrar_ano_letivo', 'anos_letivos', ano_id, str(resumo))
+    return jsonify({'sucesso': True, 'resumo': resumo, 'mensagem': 'Ano letivo encerrado'}), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/copiar-turmas', methods=['POST'])
+@requer_papel(*GESTAO)
+def copiar_turmas_ano_letivo(ano_id):
+    dados = corpo_json()
+    resumo = db.copiar_turmas(ano_id, inteiro(dados.get('ano_letivo_origem_id'), 'Ano de origem'),
+                              booleano(dados.get('copiar_professores', True)))
+    auditar('copiar_turmas', 'anos_letivos', ano_id, str(resumo))
+    return jsonify({'sucesso': True, **resumo,
+                    'mensagem': f"{resumo['criadas']} turma(s) criada(s), {resumo['ignoradas']} já existiam"}), 200
+
+
+@app.route('/api/anos-letivos/<int:ano_id>/resultados', methods=['GET'])
+@requer_papel(*STAFF)
+def resultados_ano_letivo(ano_id):
+    if not db.obter_ano_letivo(ano_id):
+        return erro('Ano letivo não encontrado', 404)
+    return jsonify(db.listar_resultados_ano(ano_id)), 200
+
+
+@app.route('/api/niveis', methods=['GET'])
+@requer_papel(*STAFF, 'professor')
+def listar_niveis():
+    return jsonify(db.listar_niveis()), 200
+
+
+@app.route('/api/niveis', methods=['POST'])
+@requer_papel(*GESTAO)
+def criar_nivel():
+    dados = corpo_json()
+    novo_id = db.criar_nivel(texto(dados, 'nome', 100, True, 'Nome'), inteiro(dados.get('ordem'), 'Ordem'),
+                             booleano(dados.get('promocao_automatica', False)))
+    auditar('criar_nivel', 'niveis', novo_id)
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': 'Nível cadastrado'}), 201
+
+
+@app.route('/api/niveis/<int:nivel_id>', methods=['PUT'])
+@requer_papel(*GESTAO)
+def editar_nivel(nivel_id):
+    dados = corpo_json()
+    if not db.atualizar_nivel(
+            nivel_id, texto(dados, 'nome', 100) or None if 'nome' in dados else None,
+            inteiro(dados['ordem'], 'Ordem') if dados.get('ordem') not in (None, '') else None,
+            booleano(dados['ativo']) if 'ativo' in dados else None,
+            booleano(dados['promocao_automatica']) if 'promocao_automatica' in dados else None):
+        return erro('Nível não encontrado ou nada para alterar', 404)
+    auditar('editar_nivel', 'niveis', nivel_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Nível atualizado'}), 200
+
+
+@app.route('/api/niveis/<int:nivel_id>/grade', methods=['GET'])
+@requer_papel(*STAFF)
+def obter_grade(nivel_id):
+    return jsonify(db.obter_grade(nivel_id)), 200
+
+
+@app.route('/api/niveis/<int:nivel_id>/grade', methods=['PUT'])
+@requer_papel(*STAFF)
+def definir_grade(nivel_id):
+    itens = corpo_json().get('disciplinas')
+    if not isinstance(itens, list):
+        return erro('Informe a lista de disciplinas')
+    limpos = []
+    for item in itens:
+        if not isinstance(item, dict):
+            return erro('Disciplina inválida')
+        carga = inteiro(item['carga_horaria'], 'Carga horária') if item.get('carga_horaria') not in (None, '') else None
+        limpos.append({'disciplina_id': inteiro(item.get('disciplina_id'), 'Disciplina'), 'carga_horaria': carga})
+    total = db.definir_grade(nivel_id, limpos)
+    auditar('definir_grade', 'niveis', nivel_id, f'{total} disciplinas')
+    return jsonify({'sucesso': True, 'mensagem': f'Grade curricular salva ({total} disciplinas)'}), 200
+
+
+# ===== MATRÍCULAS E REMATRÍCULA =====
+
+@app.route('/api/alunos/<int:aluno_id>/matriculas', methods=['GET'])
+@requer_papel(*STAFF, 'aluno')
+def matriculas_do_aluno(aluno_id):
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    return jsonify(db.listar_matriculas_aluno(aluno_id)), 200
+
+
+@app.route('/api/matriculas/<int:matricula_id>/resultado', methods=['PUT'])
+@requer_papel(*PEDAGOGICO)
+def definir_resultado_matricula(matricula_id):
+    dados = corpo_json()
+    calculo = db.definir_resultado_manual(matricula_id, texto(dados, 'resultado', 20).lower(),
+                                          texto(dados, 'motivo', 500))
+    auditar('resultado_manual', 'matriculas', matricula_id, f"{calculo['resultado']}: {dados.get('motivo')}")
+    return jsonify({'sucesso': True, 'resultado': calculo['resultado'],
+                    'mensagem': 'Resultado final registrado'}), 200
+
+
+@app.route('/api/matriculas/<int:matricula_id>/situacao', methods=['POST'])
+@requer_papel(*GESTAO)
+def situacao_matricula(matricula_id):
+    dados = corpo_json()
+    situacao = texto(dados, 'situacao', 20).lower()
+    if not db.registrar_situacao_matricula(matricula_id, situacao, texto(dados, 'motivo', 250)):
+        return erro('Matrícula não encontrada', 404)
+    auditar('situacao_matricula', 'matriculas', matricula_id, situacao)
+    return jsonify({'sucesso': True, 'mensagem': f'Matrícula marcada como {situacao}'}), 200
+
+
+@app.route('/api/rematriculas/previa', methods=['GET'])
+@requer_papel(*STAFF)
+def previa_rematricula():
+    ano_id = request.args.get('ano_letivo_id', type=int)
+    if ano_id is None:
+        return erro('Informe o ano letivo de destino (ano_letivo_id)')
+    return jsonify(db.previa_rematricula(ano_id)), 200
+
+
+@app.route('/api/rematriculas', methods=['POST'])
+@requer_papel(*GESTAO)
+def confirmar_rematricula():
+    dados = corpo_json()
+    resultado = db.rematricular(
+        inteiro(dados.get('aluno_id'), 'Aluno'), inteiro(dados.get('ano_letivo_id'), 'Ano letivo'),
+        inteiro(dados['serie_id'], 'Turma') if dados.get('serie_id') not in (None, '') else None,
+        booleano(dados.get('permitir_excedente', False)))
+    auditar('rematricula', 'alunos', resultado['aluno_id'], str(resultado))
+    return jsonify({'sucesso': True, **resultado}), 201
+
+
+@app.route('/api/rematriculas/lote', methods=['POST'])
+@requer_papel(*GESTAO)
+def confirmar_rematricula_em_lote():
+    dados = corpo_json()
+    ids = dados.get('aluno_ids')
+    if ids is not None:
+        if not isinstance(ids, list):
+            return erro('aluno_ids deve ser uma lista')
+        ids = [inteiro(i, 'Aluno') for i in ids]
+    resultados = db.rematricular_lote(inteiro(dados.get('ano_letivo_id'), 'Ano letivo'), ids,
+                                      booleano(dados.get('permitir_excedente', False)))
+    ok = sum(1 for r in resultados if r['ok'])
+    auditar('rematricula_lote', 'anos_letivos', dados.get('ano_letivo_id'), f'{ok}/{len(resultados)}')
+    return jsonify({'sucesso': True, 'confirmadas': ok, 'falhas': len(resultados) - ok,
+                    'resultados': resultados}), 200
+
+
+# ===== RESPONSÁVEIS =====
+
+def _dados_responsavel(dados, criacao):
+    campos = {}
+    if criacao or 'nome' in dados:
+        campos['nome'] = texto(dados, 'nome', 150, criacao, 'Nome do responsável')
+    if 'cpf' in dados:
+        campos['cpf'] = cpf_formatado(texto(dados, 'cpf', 20), rotulo='CPF do responsável')
+    for campo, maximo in (('telefone', 30), ('telefone2', 30), ('endereco', 250), ('profissao', 100)):
+        if campo in dados:
+            campos[campo] = texto(dados, campo, maximo)
+    if 'email' in dados:
+        campos['email'] = email_valido(texto(dados, 'email', 150).lower(), obrigatorio=False)
+    return campos
+
+
+def _parentesco(dados):
+    valor = texto(dados, 'parentesco', 30).lower() if 'parentesco' in dados else None
+    if valor and valor not in PARENTESCOS:
+        raise ErroNegocio('Parentesco inválido')
+    return valor
+
+
+@app.route('/api/alunos/<int:aluno_id>/responsaveis', methods=['GET'])
+@requer_papel(*STAFF)
+def listar_responsaveis(aluno_id):
+    aluno_ou_404(aluno_id)
+    return jsonify(db.listar_responsaveis_aluno(aluno_id)), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/responsaveis', methods=['POST'])
+@requer_papel(*GESTAO)
+def adicionar_responsavel(aluno_id):
+    dados = corpo_json()
+    responsavel_id = db.adicionar_responsavel_aluno(
+        aluno_id, _dados_responsavel(dados, True), _parentesco(dados),
+        booleano(dados.get('principal', False)), booleano(dados.get('financeiro', False)))
+    auditar('adicionar_responsavel', 'alunos', aluno_id, str(responsavel_id))
+    return jsonify({'sucesso': True, 'id': responsavel_id, 'mensagem': 'Responsável vinculado'}), 201
+
+
+@app.route('/api/alunos/<int:aluno_id>/responsaveis/<int:responsavel_id>', methods=['PUT'])
+@requer_papel(*GESTAO)
+def editar_responsavel(aluno_id, responsavel_id):
+    dados = corpo_json()
+    if not db.atualizar_responsavel_aluno(
+            aluno_id, responsavel_id, _dados_responsavel(dados, False), _parentesco(dados),
+            booleano(dados['principal']) if 'principal' in dados else None,
+            booleano(dados['financeiro']) if 'financeiro' in dados else None):
+        return erro('Responsável não encontrado para este aluno', 404)
+    auditar('editar_responsavel', 'alunos', aluno_id, str(responsavel_id))
+    return jsonify({'sucesso': True, 'mensagem': 'Responsável atualizado'}), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/responsaveis/<int:responsavel_id>', methods=['DELETE'])
+@requer_papel(*GESTAO)
+def remover_responsavel(aluno_id, responsavel_id):
+    if not db.remover_responsavel_aluno(aluno_id, responsavel_id):
+        return erro('Responsável não encontrado para este aluno', 404)
+    auditar('remover_responsavel', 'alunos', aluno_id, str(responsavel_id))
+    return jsonify({'sucesso': True, 'mensagem': 'Responsável desvinculado'}), 200
+
+
+# ===== HISTÓRICO ESCOLAR E BOLETINS (INCLUSIVE RETROATIVOS) =====
+
+def numero(valor, rotulo, minimo, maximo, inteiro_=False):
+    if valor in (None, ''):
+        return None
     try:
-        identity = get_jwt_identity()
-        professor_id = int(identity) if identity != '0' else None
-        
-        if not professor_id or professor_id == 0:
-            return jsonify({'erro': 'Acesso não autorizado'}), 401
-        
-        data = request.get_json(silent=True) or {}
-        titulo = data.get('titulo')
-        descricao = data.get('descricao')
-        data_criacao = data.get('data_criacao')
-        data_entrega = data.get('data_entrega')
-        status = data.get('status')
-        
-        if db.atualizar_atividade(atividade_id, titulo, descricao, data_criacao, data_entrega, status):
-            return jsonify({'sucesso': True, 'mensagem': 'Atividade atualizada com sucesso'}), 200
-        else:
-            return jsonify({'erro': 'Erro ao atualizar atividade'}), 500
-    except Exception as e:
-        print(f'Erro ao atualizar atividade: {str(e)}')
-        return jsonify({'erro': 'Erro ao atualizar atividade'}), 500
+        convertido = int(valor) if inteiro_ else float(valor)
+    except (TypeError, ValueError):
+        raise ErroNegocio(f'{rotulo} inválido')
+    if convertido != convertido or not minimo <= convertido <= maximo:
+        raise ErroNegocio(f'{rotulo} deve estar entre {minimo} e {maximo}')
+    return convertido
+
+
+def _dados_historico(dados):
+    ano = numero(dados.get('ano'), 'Ano', 1990, 2100, True)
+    if ano is None:
+        raise ErroNegocio('Ano é obrigatório')
+    resultado = texto(dados, 'resultado', 20).lower()
+    if resultado not in ('aprovado', 'reprovado', 'transferido'):
+        raise ErroNegocio('Resultado inválido (aprovado, reprovado ou transferido)')
+    cabecalho = {
+        'ano': ano, 'serie_nome': texto(dados, 'serie_nome', 100, True, 'Série cursada'),
+        'nivel_id': inteiro(dados['nivel_id'], 'Nível') if dados.get('nivel_id') not in (None, '') else None,
+        'escola': texto(dados, 'escola', 150) or config.ESCOLA_NOME,
+        'cidade_uf': texto(dados, 'cidade_uf', 80) or (config.ESCOLA_CIDADE_UF or None),
+        'resultado': resultado,
+        'media_geral': numero(dados.get('media_geral'), 'Média geral', 0, 10),
+        'frequencia_percentual': numero(dados.get('frequencia_percentual'), 'Frequência', 0, 100),
+        'dias_letivos': numero(dados.get('dias_letivos'), 'Dias letivos', 0, 400, True),
+        'faltas': numero(dados.get('faltas'), 'Faltas', 0, 400, True),
+        'carga_horaria_total': numero(dados.get('carga_horaria_total'), 'Carga horária', 0, 10000, True),
+        'observacao': texto(dados, 'observacao', 500)}
+    disciplinas = dados.get('disciplinas') or []
+    if not isinstance(disciplinas, list) or len(disciplinas) > 40:
+        raise ErroNegocio('Lista de disciplinas inválida')
+    limpas = []
+    for item in disciplinas:
+        if not isinstance(item, dict):
+            raise ErroNegocio('Disciplina inválida')
+        nome = texto(item, 'disciplina', 100, True, 'Nome da disciplina')
+        limpas.append({
+            'disciplina': nome,
+            **{b: numero(item.get(b), f'Nota {b.upper()}', 0, 10) for b in ('b1', 'b2', 'b3', 'b4')},
+            'media_final': numero(item.get('media_final'), f'Média final de {nome}', 0, 10),
+            'faltas': numero(item.get('faltas'), 'Faltas', 0, 400, True),
+            'carga_horaria': numero(item.get('carga_horaria'), 'Carga horária', 0, 10000, True)})
+    return cabecalho, limpas
+
+
+@app.route('/api/alunos/<int:aluno_id>/historico', methods=['GET'])
+@requer_papel(*STAFF, 'aluno')
+def historico_do_aluno(aluno_id):
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME,
+                    'anos': db.historico_completo(aluno_id)}), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/boletim', methods=['GET'])
+@requer_papel(*STAFF, 'aluno')
+def boletim_do_aluno(aluno_id):
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    ano = request.args.get('ano', type=int)
+    anos = db.historico_completo(aluno_id)
+    boletim = next((a for a in anos if a['ano'] == ano), None) if ano else (anos[-1] if anos else None)
+    if not boletim:
+        return erro('Nenhum boletim encontrado para o ano informado', 404)
+    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'boletim': boletim}), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/historico', methods=['POST'])
+@requer_papel(*STAFF)
+def criar_historico(aluno_id):
+    cabecalho, disciplinas = _dados_historico(corpo_json())
+    historico_id = db.salvar_historico(aluno_id, cabecalho, disciplinas)
+    auditar('criar_historico', 'alunos', aluno_id, f"ano {cabecalho['ano']}")
+    return jsonify({'sucesso': True, 'id': historico_id, 'mensagem': 'Histórico registrado'}), 201
+
+
+def _historico_editavel(aluno_id, historico_id):
+    historico = db.obter_historico(historico_id)
+    if not historico or historico['aluno_id'] != aluno_id:
+        return None, erro('Histórico não encontrado', 404)
+    if historico['origem'] == 'sistema' and g.usuario['tipo'] != 'administrador':
+        return None, erro('Históricos gerados pelo sistema só podem ser alterados pelo administrador', 403)
+    return historico, None
+
+
+@app.route('/api/alunos/<int:aluno_id>/historico/<int:historico_id>', methods=['PUT'])
+@requer_papel(*STAFF)
+def editar_historico(aluno_id, historico_id):
+    historico, falha = _historico_editavel(aluno_id, historico_id)
+    if falha:
+        return falha
+    cabecalho, disciplinas = _dados_historico(corpo_json())
+    db.salvar_historico(aluno_id, cabecalho, disciplinas, historico_id)
+    auditar('editar_historico', 'alunos', aluno_id, f"ano {cabecalho['ano']}")
+    return jsonify({'sucesso': True, 'mensagem': 'Histórico atualizado'}), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/historico/<int:historico_id>', methods=['DELETE'])
+@requer_papel(*STAFF)
+def excluir_historico(aluno_id, historico_id):
+    historico, falha = _historico_editavel(aluno_id, historico_id)
+    if falha:
+        return falha
+    db.excluir_historico(historico_id)
+    auditar('excluir_historico', 'alunos', aluno_id, f"ano {historico['ano']}")
+    return jsonify({'sucesso': True, 'mensagem': 'Histórico excluído'}), 200
+
 
 if __name__ == '__main__':
-    print("Iniciando servidor Flask com JWT e Bcrypt...")
-    app.run(debug=False, host='0.0.0.0', port=5000)
+    app.run(debug=config.DEBUG, host=config.HOST, port=config.PORT)

@@ -34,6 +34,8 @@
             </div>
         </div>
 
+        <div id="avisoPrazo" style="display:none; padding: 10px 14px; border-radius: 6px; margin: 10px 0; font-size: 0.95em;"></div>
+
         <div class="tabs-diario">
             <button class="tab-btn active" onclick="mostrarAba('chamada')">Lista de Chamada</button>
             <button class="tab-btn" onclick="mostrarAba('faltas')">Relatório de Faltas</button>
@@ -202,9 +204,9 @@
             const token = localStorage.getItem('access_token');
             const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
 
-            // Ajustado para aceitar tanto 'professor' quanto as permissões que seu app.py envia
-            if (!token || userData.tipo !== 'professor') {
-                alert('Acesso negado! Esta área é exclusiva para professores.');
+            // Professores e a coordenação (que corrige lançamentos) usam o diário
+            if (!token || !['professor', 'coordenador', 'administrador'].includes(userData.tipo)) {
+                alert('Acesso negado! Esta área é exclusiva para professores e coordenação pedagógica.');
                 window.location.href = 'login.html';
                 return;
             }
@@ -221,24 +223,52 @@
             
             if (!serieAtual) {
                 alert('Nenhuma turma selecionada!');
-                window.location.href = 'login.html';
+                window.location.href = userData.tipo === 'professor' ? 'login.html' : 'painel-admin.html';
                 return;
             }
 
-            // Validar se o professor pode acessar essa turma
+            // Validar se o usuário pode acessar essa turma
             const professorId = userData.professorId;
             validarAcessoProfessorTurma(professorId, serieAtual);
 
             // Carregar nome da série
             carregarNomeSerie(serieAtual);
+            carregarAvisoPrazo();
             
-            // Exibir informações do professor
-            const professorNome = userData.professorNome || 'N/A';
-            document.getElementById('professorInfo').textContent = `👨‍🏫 Professor: ${professorNome}`;
+            // Exibir informações do usuário
+            const rotulos = { coordenador: 'Coordenação', administrador: 'Administração' };
+            document.getElementById('professorInfo').textContent = userData.tipo === 'professor'
+                ? `👨‍🏫 Professor: ${userData.professorNome || 'N/A'}`
+                : `🧭 ${rotulos[userData.tipo]}: ${userData.nome || ''}`;
             
             carregarAlunos();
             carregarDadosFaltas();
             carregarDadosNotas();
+        }
+
+        // Aviso com a situação do prazo de lançamento de cada bimestre
+        async function carregarAvisoPrazo() {
+            const aviso = document.getElementById('avisoPrazo');
+            try {
+                const response = await fetchComToken(`${API_URL}/prazos?serie_id=${serieAtual}`);
+                if (!response.ok) return;
+                const dados = await response.json();
+                if (dados.sem_limite) {
+                    aviso.style.cssText = 'display:block; background:#eef6ff; border:1px solid #b6d4fe; color:#084298;';
+                    aviso.textContent = 'Você pode lançar e corrigir notas, faltas e atividades a qualquer momento (sem limite de prazo).';
+                    return;
+                }
+                if (!dados.prazos.length) return;
+                const data = d => d ? d.split('-').reverse().join('/') : '';
+                const rotulo = { aberto: 'aberto até', reaberto: 'reaberto até', fechado: 'encerrado em', futuro: 'abre em' };
+                const partes = dados.prazos.map(p => `${p.bimestre}º bim.: ${rotulo[p.situacao]} ${data(p.ate)}`);
+                const atencao = dados.prazos.some(p => p.situacao === 'fechado');
+                aviso.style.cssText = atencao
+                    ? 'display:block; background:#fff3cd; border:1px solid #ffecb5; color:#664d03;'
+                    : 'display:block; background:#d1e7dd; border:1px solid #badbcc; color:#0f5132;';
+                aviso.innerHTML = '<strong>Prazos de lançamento:</strong> ' + partes.join(' · ') +
+                    (atencao ? '<br>Para lançar em bimestre encerrado, peça a reabertura à coordenação pedagógica.' : '');
+            } catch (e) { console.error('Erro ao carregar prazos:', e); }
         }
 
         // Validar acesso do professor à turma
@@ -558,7 +588,9 @@
                     });
 
                     if (!response.ok) {
-                        throw new Error(`Erro ao salvar frequência do aluno ${freq.aluno_id} em ${freq.data}`);
+                        let motivo = '';
+                        try { motivo = (await response.json()).erro || ''; } catch (e) { /* sem corpo */ }
+                        throw new Error(motivo || `Erro ao salvar frequência do aluno ${freq.aluno_id} em ${freq.data}`);
                     }
                 }
 
@@ -895,10 +927,11 @@
             const disciplinaNome = disciplinaSelect.options[disciplinaSelect.selectedIndex].text;
             
             const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
-            // AJUSTE: Procura por 'id' ou 'professorId' para garantir compatibilidade
+            // Professor lança com o próprio id; coordenação/administração não informa (o servidor mantém o professor da nota)
+            const ehProfessor = userData.tipo === 'professor';
             const professorId = userData.id || userData.professorId;
             
-            if (!bimestre || !disciplinaNome || disciplinaNome === '-- Escolha uma disciplina --' || !professorId) {
+            if (!bimestre || !disciplinaNome || disciplinaNome === '-- Escolha uma disciplina --' || (ehProfessor && !professorId)) {
                 alert('Erro: bimestre, disciplina ou professor não identificado');
                 return;
             }
@@ -906,6 +939,7 @@
             try {
                 let notasSalvas = 0;
                 let erros = 0;
+                let mensagemErro = '';
                 
                 const rows = document.querySelectorAll('#bodyNotasEdicao tr[data-aluno-id]');
                 
@@ -948,7 +982,7 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             aluno_id: parseInt(alunoId),
-                            professor_id: parseInt(professorId),
+                            ...(ehProfessor ? { professor_id: parseInt(professorId) } : {}),
                             disciplina: disciplinaNome,
                             bimestre: parseInt(bimestre),
                             avm: avm_val,
@@ -963,17 +997,23 @@
                     } else {
                         erros++;
                         const erro = await response.json();
+                        mensagemErro = erro.erro || mensagemErro;
                         console.error(`Erro ao salvar nota:`, erro);
                     }
                 }
                 
+                if (erros > 0 && mensagemErro) {
+                    alert(`⚠️ ${erros} nota(s) não foram salvas: ${mensagemErro}`);
+                }
                 if (notasSalvas > 0) {
                     alert(`✅ ${notasSalvas} nota(s) salva(s) com sucesso!`);
-                    document.getElementById('bimestreSelecionado').value = '';
-                    document.getElementById('disciplinaSelecionada').value = '';
-                    document.getElementById('containerTabelas').innerHTML = '';
-                    if(document.getElementById('btnSalvarNotas')) {
-                        document.getElementById('btnSalvarNotas').style.display = 'none';
+                    if (erros === 0) {
+                        document.getElementById('bimestreSelecionado').value = '';
+                        document.getElementById('disciplinaSelecionada').value = '';
+                        document.getElementById('containerTabelas').innerHTML = '';
+                        if(document.getElementById('btnSalvarNotas')) {
+                            document.getElementById('btnSalvarNotas').style.display = 'none';
+                        }
                     }
                 } else if (erros === 0 && notasSalvas === 0) {
                     alert('Nenhuma nota foi preenchida');

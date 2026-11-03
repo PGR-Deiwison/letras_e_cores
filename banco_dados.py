@@ -1,943 +1,1237 @@
 """
-Banco de dados para sistema de gestão escolar
-Gerenciamento com SQLite (local) e PostgreSQL via Supabase (produção)
+Camada de dados do sistema de gestão escolar.
+
+Suporta SQLite (desenvolvimento) e PostgreSQL/Supabase (produção) com uma única
+implementação: as consultas usam o placeholder '?' e são convertidas
+automaticamente para '%s' quando o banco é PostgreSQL. Todas as consultas
+retornam dicionários (nunca tuplas) e nunca expõem hashes de senha.
 """
 
 import os
-import sqlite3
-import bcrypt
-from datetime import datetime
 import random
+import re
+import sqlite3
 import string
-from typing import Optional, Dict, List, Any
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
 
-try:
+import bcrypt
+
+from academico import (COLUNAS_ACADEMICO, INDICES_ACADEMICO, TABELAS_ACADEMICO, AcademicoMixin)
+from comum import (ERROS_INTEGRIDADE, PSYCOPG2_AVAILABLE, ErroNegocio, ErroPendencias,  # noqa: F401
+                   agora as _agora, linha as _linha, nulo as _nulo, ts as _ts)
+
+if PSYCOPG2_AVAILABLE:
     import psycopg2
     from psycopg2.extras import RealDictCursor
-    PSYCOPG2_AVAILABLE = True
-except ImportError:
-    PSYCOPG2_AVAILABLE = False
+
+PAPEIS_STAFF = ('administrador', 'secretaria', 'coordenador')
+
+class _Transacao:
+    """Executa várias operações na mesma conexão/transação."""
+
+    def __init__(self, banco: 'BancoDados', cursor: Any):
+        self._banco = banco
+        self._cursor = cursor
+
+    def executar(self, sql: str, params: tuple = ()) -> int:
+        self._cursor.execute(self._banco._sql(sql), tuple(params))
+        return self._cursor.rowcount
+
+    def inserir(self, sql: str, params: tuple = ()) -> int:
+        if self._banco.usar_postgresql:
+            self._cursor.execute(self._banco._sql(sql) + ' RETURNING id', tuple(params))
+            return self._cursor.fetchone()['id']
+        self._cursor.execute(sql, tuple(params))
+        return self._cursor.lastrowid
+
+    def consultar(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
+        self._cursor.execute(self._banco._sql(sql), tuple(params))
+        return [_linha(r) for r in self._cursor.fetchall()]
+
+    def um(self, sql: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
+        linhas = self.consultar(sql, params)
+        return linhas[0] if linhas else None
 
 
-class BancoDados:
-    def __init__(self, arquivo_db: str = 'escola.db'):
-        """
-        Inicializa a conexão com o banco de dados.
-        Usa PostgreSQL (Supabase) em produção ou SQLite localmente.
-        """
+# Cada tabela usa {PK}, {TS} e {TRUE}, preenchidos conforme o banco em uso.
+_TABELAS = [
+    '''CREATE TABLE IF NOT EXISTS professores (
+        id {PK},
+        nome TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        senha TEXT NOT NULL,
+        cpf TEXT,
+        data_nascimento DATE,
+        celular TEXT,
+        endereco TEXT,
+        foto TEXT,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    '''CREATE TABLE IF NOT EXISTS series (
+        id {PK},
+        nome TEXT NOT NULL,
+        ano INTEGER NOT NULL,
+        descricao TEXT,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    '''CREATE TABLE IF NOT EXISTS alunos (
+        id {PK},
+        nome TEXT NOT NULL,
+        email TEXT,
+        matricula TEXT UNIQUE NOT NULL,
+        cpf TEXT UNIQUE,
+        cpf_responsavel TEXT,
+        endereco TEXT,
+        senha TEXT,
+        serie_id INTEGER NOT NULL REFERENCES series(id),
+        data_nascimento DATE,
+        responsavel TEXT,
+        telefone TEXT,
+        foto TEXT,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    '''CREATE TABLE IF NOT EXISTS frequencia (
+        id {PK},
+        aluno_id INTEGER NOT NULL REFERENCES alunos(id),
+        data DATE NOT NULL,
+        presente BOOLEAN DEFAULT {TRUE},
+        observacao TEXT,
+        data_registro {TS} DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(aluno_id, data)
+    )''',
+    '''CREATE TABLE IF NOT EXISTS notas (
+        id {PK},
+        aluno_id INTEGER NOT NULL REFERENCES alunos(id),
+        professor_id INTEGER NOT NULL,
+        disciplina TEXT NOT NULL,
+        nota REAL,
+        bimestre INTEGER NOT NULL,
+        data_registro {TS} DEFAULT CURRENT_TIMESTAMP,
+        observacao TEXT,
+        avm REAL,
+        avb REAL,
+        rec REAL,
+        mb REAL
+    )''',
+    '''CREATE TABLE IF NOT EXISTS disciplinas (
+        id {PK},
+        nome TEXT UNIQUE NOT NULL,
+        descricao TEXT,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    '''CREATE TABLE IF NOT EXISTS professor_disciplina (
+        id {PK},
+        professor_id INTEGER NOT NULL REFERENCES professores(id),
+        disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id),
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(professor_id, disciplina_id)
+    )''',
+    '''CREATE TABLE IF NOT EXISTS professor_serie (
+        id {PK},
+        professor_id INTEGER NOT NULL REFERENCES professores(id),
+        serie_id INTEGER NOT NULL REFERENCES series(id),
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(professor_id, serie_id)
+    )''',
+    '''CREATE TABLE IF NOT EXISTS professor_disciplina_serie (
+        id {PK},
+        professor_id INTEGER NOT NULL REFERENCES professores(id),
+        disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id),
+        serie_id INTEGER NOT NULL REFERENCES series(id),
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(professor_id, disciplina_id, serie_id)
+    )''',
+    '''CREATE TABLE IF NOT EXISTS atividades (
+        id {PK},
+        serie_id INTEGER NOT NULL REFERENCES series(id),
+        professor_id INTEGER NOT NULL,
+        titulo TEXT NOT NULL,
+        descricao TEXT,
+        data_criacao DATE,
+        data_entrega DATE,
+        status TEXT DEFAULT 'ativa',
+        data_registro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    # Arquivo morto: "id" guarda o id original do registro excluído
+    '''CREATE TABLE IF NOT EXISTS professores_mortos (
+        id INTEGER PRIMARY KEY,
+        nome TEXT NOT NULL,
+        email TEXT NOT NULL,
+        senha TEXT,
+        cpf TEXT,
+        data_nascimento DATE,
+        celular TEXT,
+        endereco TEXT,
+        foto TEXT,
+        data_cadastro {TS},
+        data_exclusao {TS} DEFAULT CURRENT_TIMESTAMP,
+        motivo_exclusao TEXT
+    )''',
+    '''CREATE TABLE IF NOT EXISTS alunos_mortos (
+        id INTEGER PRIMARY KEY,
+        nome TEXT NOT NULL,
+        email TEXT,
+        matricula TEXT NOT NULL,
+        cpf TEXT,
+        cpf_responsavel TEXT,
+        endereco TEXT,
+        senha TEXT,
+        serie_id INTEGER,
+        data_nascimento DATE,
+        responsavel TEXT,
+        telefone TEXT,
+        foto TEXT,
+        data_cadastro {TS},
+        data_exclusao {TS} DEFAULT CURRENT_TIMESTAMP,
+        motivo_exclusao TEXT
+    )''',
+    '''CREATE TABLE IF NOT EXISTS frequencia_morta (
+        id INTEGER PRIMARY KEY,
+        aluno_id INTEGER NOT NULL,
+        data DATE NOT NULL,
+        presente BOOLEAN DEFAULT {TRUE},
+        observacao TEXT,
+        data_registro {TS}
+    )''',
+    '''CREATE TABLE IF NOT EXISTS notas_mortas (
+        id INTEGER PRIMARY KEY,
+        aluno_id INTEGER NOT NULL,
+        professor_id INTEGER NOT NULL,
+        disciplina TEXT NOT NULL,
+        nota REAL,
+        bimestre INTEGER NOT NULL,
+        data_registro {TS},
+        observacao TEXT,
+        avm REAL,
+        avb REAL,
+        rec REAL,
+        mb REAL
+    )''',
+    # Usuários administrativos: administrador, secretaria e coordenador
+    '''CREATE TABLE IF NOT EXISTS usuarios (
+        id {PK},
+        nome TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        senha TEXT NOT NULL,
+        papel TEXT NOT NULL,
+        ativo BOOLEAN DEFAULT {TRUE},
+        ultimo_login {TS},
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    '''CREATE TABLE IF NOT EXISTS tokens_revogados (
+        jti TEXT PRIMARY KEY,
+        expira_em {TS} NOT NULL
+    )''',
+    '''CREATE TABLE IF NOT EXISTS login_tentativas (
+        chave TEXT PRIMARY KEY,
+        falhas INTEGER NOT NULL DEFAULT 0,
+        bloqueado_ate {TS}
+    )''',
+    '''CREATE TABLE IF NOT EXISTS auditoria (
+        id {PK},
+        usuario_tipo TEXT,
+        usuario_id INTEGER,
+        acao TEXT NOT NULL,
+        entidade TEXT,
+        entidade_id TEXT,
+        detalhes TEXT,
+        ip TEXT,
+        data_registro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+]
+
+_INDICES = [
+    'CREATE INDEX IF NOT EXISTS idx_alunos_serie ON alunos(serie_id)',
+    'CREATE INDEX IF NOT EXISTS idx_frequencia_aluno ON frequencia(aluno_id)',
+    'CREATE INDEX IF NOT EXISTS idx_frequencia_data ON frequencia(data)',
+    'CREATE INDEX IF NOT EXISTS idx_notas_aluno ON notas(aluno_id)',
+    'CREATE INDEX IF NOT EXISTS idx_notas_aluno_disc ON notas(aluno_id, disciplina, bimestre)',
+    'CREATE INDEX IF NOT EXISTS idx_notas_professor ON notas(professor_id)',
+    'CREATE INDEX IF NOT EXISTS idx_prof_disciplina ON professor_disciplina(professor_id)',
+    'CREATE INDEX IF NOT EXISTS idx_prof_serie ON professor_serie(professor_id)',
+    'CREATE INDEX IF NOT EXISTS idx_atividades_serie ON atividades(serie_id)',
+    'CREATE INDEX IF NOT EXISTS idx_auditoria_data ON auditoria(data_registro)',
+]
+
+# Colunas que bancos criados em versões anteriores podem não ter
+_COLUNAS_BASE = {
+    'alunos': {'foto': 'TEXT'},
+    'alunos_mortos': {'senha': 'TEXT', 'foto': 'TEXT'},
+    'professores_mortos': {'senha': 'TEXT'},
+    'notas': {'avm': 'REAL', 'avb': 'REAL', 'rec': 'REAL', 'mb': 'REAL'},
+    'notas_mortas': {'avm': 'REAL', 'avb': 'REAL', 'rec': 'REAL', 'mb': 'REAL'},
+}
+
+_COLUNAS_MIGRACAO = {tabela: {**_COLUNAS_BASE.get(tabela, {}), **COLUNAS_ACADEMICO.get(tabela, {})}
+                     for tabela in {*_COLUNAS_BASE, *COLUNAS_ACADEMICO}}
+
+_CAMPOS_PROFESSOR = ('id', 'nome', 'email', 'cpf', 'data_nascimento', 'celular',
+                     'endereco', 'foto', 'data_cadastro')
+_CAMPOS_ALUNO = ('a.id', 'a.nome', 'a.email', 'a.matricula', 'a.cpf', 'a.cpf_responsavel',
+                 'a.endereco', 'a.serie_id', 'a.data_nascimento', 'a.responsavel',
+                 'a.telefone', 'a.foto', 'a.situacao', 'a.data_cadastro')
+
+
+class BancoDados(AcademicoMixin):
+    def __init__(self, arquivo_db: str = 'escola.db', database_url: Optional[str] = None):
+        """Usa PostgreSQL quando DATABASE_URL está definida; caso contrário, SQLite."""
         self.arquivo_db = arquivo_db
-        self.database_url = os.environ.get("DATABASE_URL")
-        self.usar_postgresql = bool(self.database_url and PSYCOPG2_AVAILABLE)
-        
-        if self.usar_postgresql:
-            print(f"✓ Usando PostgreSQL (Supabase)")
-        else:
-            print(f"✓ Usando SQLite local")
-        
+        self.database_url = database_url if database_url is not None else os.environ.get('DATABASE_URL')
+        if self.database_url and not PSYCOPG2_AVAILABLE:
+            raise RuntimeError('DATABASE_URL definida, mas o psycopg2 não está instalado.')
+        self.usar_postgresql = bool(self.database_url)
         self.criar_banco_dados()
 
-    def conexao(self):
-        """Cria e retorna uma conexão com o banco de dados"""
-        if self.usar_postgresql:
-            try:
-                conn = psycopg2.connect(self.database_url)
-                conn.cursor_factory = RealDictCursor
-                return conn
-            except Exception as e:
-                print(f"❌ Erro ao conectar com PostgreSQL: {e}")
-                raise
-        else:
-            conn = sqlite3.connect(self.arquivo_db, timeout=10.0)
-            conn.row_factory = sqlite3.Row
-            return conn
+    # ===== CONEXÃO =====
 
-    # ===== FUNÇÕES DE SEGURANÇA (BCRYPT) =====
+    def conexao(self):
+        if self.usar_postgresql:
+            return psycopg2.connect(self.database_url, cursor_factory=RealDictCursor)
+        conn = sqlite3.connect(self.arquivo_db, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+        except sqlite3.DatabaseError:
+            pass
+        return conn
+
+    def _sql(self, sql: str) -> str:
+        return sql.replace('?', '%s') if self.usar_postgresql else sql
+
+    def _ddl(self, texto: str) -> str:
+        if self.usar_postgresql:
+            return texto.format(PK='SERIAL PRIMARY KEY', TS='TIMESTAMP', TRUE='TRUE', FALSE='FALSE')
+        return texto.format(PK='INTEGER PRIMARY KEY AUTOINCREMENT', TS='DATETIME', TRUE='1', FALSE='0')
+
+    @contextmanager
+    def transacao(self):
+        """Abre uma transação: confirma ao sair, desfaz se ocorrer exceção."""
+        conn = self.conexao()
+        try:
+            yield _Transacao(self, conn.cursor())
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def consultar(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
+        with self.transacao() as t:
+            return t.consultar(sql, params)
+
+    def um(self, sql: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
+        with self.transacao() as t:
+            return t.um(sql, params)
+
+    def executar(self, sql: str, params: tuple = ()) -> int:
+        with self.transacao() as t:
+            return t.executar(sql, params)
+
+    def _colunas(self, t: _Transacao, tabela: str) -> List[str]:
+        if self.usar_postgresql:
+            linhas = t.consultar(
+                'SELECT column_name AS nome FROM information_schema.columns '
+                'WHERE table_name = ? AND table_schema = current_schema()', (tabela,))
+        else:
+            linhas = [{'nome': r['name']} for r in t.consultar(f'PRAGMA table_info({tabela})')]
+        return [r['nome'] for r in linhas]
+
+    # ===== SCHEMA E MIGRAÇÕES =====
+
+    def criar_banco_dados(self):
+        """Cria as tabelas que faltam e adiciona colunas novas (idempotente)."""
+        with self.transacao() as t:
+            if self.usar_postgresql:
+                # Evita corrida entre workers do gunicorn criando tabelas ao mesmo tempo
+                t.executar('SELECT pg_advisory_xact_lock(84211)')
+            for ddl in _TABELAS + TABELAS_ACADEMICO:
+                t.executar(self._ddl(ddl))
+            for tabela, colunas in _COLUNAS_MIGRACAO.items():
+                existentes = self._colunas(t, tabela)
+                for coluna, tipo in colunas.items():
+                    if coluna not in existentes:
+                        t.executar(f'ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}')
+            for indice in _INDICES + INDICES_ACADEMICO:
+                t.executar(indice)
+            self._executar_migracoes(t)
+
+    # ===== SENHAS =====
 
     def hash_senha(self, senha: str) -> str:
-        """Gera hash seguro da senha usando bcrypt"""
         return bcrypt.hashpw(senha.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
-    def verificar_senha(self, senha: str, hash_armazenado: str) -> bool:
-        """Verifica se a senha corresponde ao hash armazenado"""
+    def verificar_senha(self, senha: str, hash_armazenado: Optional[str]) -> bool:
+        if not hash_armazenado:
+            return False
         try:
             return bcrypt.checkpw(senha.encode('utf-8'), hash_armazenado.encode('utf-8'))
         except Exception:
             return False
 
-    def usuario_eh_admin(self, user_id: Any) -> bool:
-        """Verifica se um usuário é administrador"""
-        return str(user_id) in ('0', 'admin')
+    _TABELA_POR_TIPO = {
+        'professor': 'professores', 'aluno': 'alunos',
+        'administrador': 'usuarios', 'secretaria': 'usuarios', 'coordenador': 'usuarios',
+    }
 
-    def criar_banco_dados(self):
-        """Cria as tabelas do banco de dados"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+    def usuario_existe(self, tipo: str, usuario_id: int) -> bool:
+        """Confirma que a conta do token ainda existe (e está ativa, no caso de staff)."""
+        tabela = self._TABELA_POR_TIPO.get(tipo)
+        if not tabela:
+            return False
+        sql = f'SELECT id FROM {tabela} WHERE id = ?'
+        params: tuple = (usuario_id,)
+        if tabela == 'usuarios':
+            sql += ' AND ativo = ? AND papel = ?'
+            params += (True, tipo)
+        return self.um(sql, params) is not None
 
-        try:
-            # Verificar se as tabelas já existem
-            if self.usar_postgresql:
-                cursor.execute("""
-                    SELECT EXISTS (
-                        SELECT FROM information_schema.tables 
-                        WHERE table_name = 'professores'
-                    )
-                """)
-            else:
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='professores'")
-            
-            if cursor.fetchone():
-                if not self.usar_postgresql:
-                    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='professores'")
-                    if cursor.fetchone():
-                        print("✓ Tabelas já existem")
-                        conn.close()
-                        return
-                else:
-                    print("✓ Tabelas já existem")
-                    conn.close()
-                    return
+    def verificar_senha_usuario(self, tipo: str, usuario_id: int, senha: str) -> bool:
+        tabela = self._TABELA_POR_TIPO[tipo]
+        registro = self.um(f'SELECT senha FROM {tabela} WHERE id = ?', (usuario_id,))
+        return bool(registro) and self.verificar_senha(senha, registro['senha'])
 
-            print("🔨 Criando tabelas do banco de dados...")
+    def alterar_senha(self, tipo: str, usuario_id: int, nova_senha: str) -> bool:
+        tabela = self._TABELA_POR_TIPO[tipo]
+        return self.executar(f'UPDATE {tabela} SET senha = ? WHERE id = ?',
+                             (self.hash_senha(nova_senha), usuario_id)) > 0
 
-            # Professores
-            cursor.execute('''CREATE TABLE IF NOT EXISTS professores (
-                id SERIAL PRIMARY KEY,
-                nome TEXT NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                senha TEXT NOT NULL,
-                cpf TEXT,
-                data_nascimento DATE,
-                celular TEXT,
-                endereco TEXT,
-                foto TEXT,
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS professores (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nome TEXT NOT NULL,
-                email TEXT UNIQUE NOT NULL,
-                senha TEXT NOT NULL,
-                cpf TEXT,
-                data_nascimento DATE,
-                celular TEXT,
-                endereco TEXT,
-                foto TEXT,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP
-            )''')
+    # ===== USUÁRIOS ADMINISTRATIVOS (administrador, secretaria, coordenador) =====
 
-            # Séries
-            cursor.execute('''CREATE TABLE IF NOT EXISTS series (
-                id SERIAL PRIMARY KEY,
-                nome TEXT NOT NULL,
-                ano INTEGER NOT NULL,
-                descricao TEXT,
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS series (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nome TEXT NOT NULL,
-                ano INTEGER NOT NULL,
-                descricao TEXT,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP
-            )''')
-
-            # Alunos
-            cursor.execute('''CREATE TABLE IF NOT EXISTS alunos (
-                id SERIAL PRIMARY KEY,
-                nome TEXT NOT NULL,
-                email TEXT,
-                matricula TEXT UNIQUE NOT NULL,
-                cpf TEXT UNIQUE,
-                cpf_responsavel TEXT,
-                endereco TEXT,
-                senha TEXT,
-                serie_id INTEGER NOT NULL REFERENCES series(id),
-                data_nascimento DATE,
-                responsavel TEXT,
-                telefone TEXT,
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS alunos (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nome TEXT NOT NULL,
-                email TEXT,
-                matricula TEXT UNIQUE NOT NULL,
-                cpf TEXT UNIQUE,
-                cpf_responsavel TEXT,
-                endereco TEXT,
-                senha TEXT,
-                serie_id INTEGER NOT NULL,
-                data_nascimento DATE,
-                responsavel TEXT,
-                telefone TEXT,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (serie_id) REFERENCES series(id)
-            )''')
-
-            # Frequência
-            cursor.execute('''CREATE TABLE IF NOT EXISTS frequencia (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL REFERENCES alunos(id),
-                data DATE NOT NULL,
-                presente BOOLEAN DEFAULT true,
-                observacao TEXT,
-                data_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(aluno_id, data)
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS frequencia (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                aluno_id INTEGER NOT NULL,
-                data DATE NOT NULL,
-                presente BOOLEAN DEFAULT 1,
-                observacao TEXT,
-                data_registro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (aluno_id) REFERENCES alunos(id),
-                UNIQUE(aluno_id, data)
-            )''')
-
-            # Notas
-            cursor.execute('''CREATE TABLE IF NOT EXISTS notas (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL REFERENCES alunos(id),
-                professor_id INTEGER NOT NULL REFERENCES professores(id),
-                disciplina TEXT NOT NULL,
-                nota REAL,
-                bimestre INTEGER NOT NULL,
-                data_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                observacao TEXT,
-                avm REAL,
-                avb REAL,
-                rec REAL,
-                mb REAL
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS notas (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                aluno_id INTEGER NOT NULL,
-                professor_id INTEGER NOT NULL,
-                disciplina TEXT NOT NULL,
-                nota REAL,
-                bimestre INTEGER NOT NULL,
-                data_registro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                observacao TEXT,
-                avm REAL,
-                avb REAL,
-                rec REAL,
-                mb REAL,
-                FOREIGN KEY (aluno_id) REFERENCES alunos(id),
-                FOREIGN KEY (professor_id) REFERENCES professores(id)
-            )''')
-
-            # Disciplinas
-            cursor.execute('''CREATE TABLE IF NOT EXISTS disciplinas (
-                id SERIAL PRIMARY KEY,
-                nome TEXT UNIQUE NOT NULL,
-                descricao TEXT,
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS disciplinas (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                nome TEXT UNIQUE NOT NULL,
-                descricao TEXT,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP
-            )''')
-
-            # Professor - Disciplina
-            cursor.execute('''CREATE TABLE IF NOT EXISTS professor_disciplina (
-                id SERIAL PRIMARY KEY,
-                professor_id INTEGER NOT NULL REFERENCES professores(id),
-                disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id),
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(professor_id, disciplina_id)
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS professor_disciplina (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                professor_id INTEGER NOT NULL,
-                disciplina_id INTEGER NOT NULL,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (professor_id) REFERENCES professores(id),
-                FOREIGN KEY (disciplina_id) REFERENCES disciplinas(id),
-                UNIQUE(professor_id, disciplina_id)
-            )''')
-
-            # Professor - Série
-            cursor.execute('''CREATE TABLE IF NOT EXISTS professor_serie (
-                id SERIAL PRIMARY KEY,
-                professor_id INTEGER NOT NULL REFERENCES professores(id),
-                serie_id INTEGER NOT NULL REFERENCES series(id),
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(professor_id, serie_id)
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS professor_serie (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                professor_id INTEGER NOT NULL,
-                serie_id INTEGER NOT NULL,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (professor_id) REFERENCES professores(id),
-                FOREIGN KEY (serie_id) REFERENCES series(id),
-                UNIQUE(professor_id, serie_id)
-            )''')
-
-            # Professor - Disciplina - Série
-            cursor.execute('''CREATE TABLE IF NOT EXISTS professor_disciplina_serie (
-                id SERIAL PRIMARY KEY,
-                professor_id INTEGER NOT NULL REFERENCES professores(id),
-                disciplina_id INTEGER NOT NULL REFERENCES disciplinas(id),
-                serie_id INTEGER NOT NULL REFERENCES series(id),
-                data_cadastro TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(professor_id, disciplina_id, serie_id)
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS professor_disciplina_serie (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                professor_id INTEGER NOT NULL,
-                disciplina_id INTEGER NOT NULL,
-                serie_id INTEGER NOT NULL,
-                data_cadastro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (professor_id) REFERENCES professores(id),
-                FOREIGN KEY (disciplina_id) REFERENCES disciplinas(id),
-                FOREIGN KEY (serie_id) REFERENCES series(id),
-                UNIQUE(professor_id, disciplina_id, serie_id)
-            )''')
-
-            # Atividades
-            cursor.execute('''CREATE TABLE IF NOT EXISTS atividades (
-                id SERIAL PRIMARY KEY,
-                serie_id INTEGER NOT NULL REFERENCES series(id),
-                professor_id INTEGER NOT NULL REFERENCES professores(id),
-                titulo TEXT NOT NULL,
-                descricao TEXT,
-                data_criacao DATE,
-                data_entrega DATE,
-                status TEXT DEFAULT 'ativa',
-                data_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS atividades (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                serie_id INTEGER NOT NULL,
-                professor_id INTEGER NOT NULL,
-                titulo TEXT NOT NULL,
-                descricao TEXT,
-                data_criacao DATE,
-                data_entrega DATE,
-                status TEXT DEFAULT 'ativa',
-                data_registro DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (serie_id) REFERENCES series(id),
-                FOREIGN KEY (professor_id) REFERENCES professores(id)
-            )''')
-
-            # Arquivo Morto - Professores
-            cursor.execute('''CREATE TABLE IF NOT EXISTS professores_mortos (
-                id SERIAL PRIMARY KEY,
-                professor_id INTEGER NOT NULL,
-                nome TEXT NOT NULL,
-                email TEXT NOT NULL,
-                cpf TEXT,
-                data_nascimento DATE,
-                celular TEXT,
-                endereco TEXT,
-                foto TEXT,
-                data_cadastro TIMESTAMP,
-                data_exclusao TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                motivo_exclusao TEXT
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS professores_mortos (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                professor_id INTEGER NOT NULL,
-                nome TEXT NOT NULL,
-                email TEXT NOT NULL,
-                cpf TEXT,
-                data_nascimento DATE,
-                celular TEXT,
-                endereco TEXT,
-                foto TEXT,
-                data_cadastro DATETIME,
-                data_exclusao DATETIME DEFAULT CURRENT_TIMESTAMP,
-                motivo_exclusao TEXT
-            )''')
-
-            # Arquivo Morto - Alunos
-            cursor.execute('''CREATE TABLE IF NOT EXISTS alunos_mortos (
-                id SERIAL PRIMARY KEY,
-                aluno_id INTEGER NOT NULL,
-                nome TEXT NOT NULL,
-                email TEXT,
-                matricula TEXT NOT NULL,
-                cpf TEXT,
-                cpf_responsavel TEXT,
-                endereco TEXT,
-                serie_id INTEGER,
-                data_nascimento DATE,
-                responsavel TEXT,
-                telefone TEXT,
-                data_cadastro TIMESTAMP,
-                data_exclusao TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                motivo_exclusao TEXT
-            )''' if self.usar_postgresql else '''CREATE TABLE IF NOT EXISTS alunos_mortos (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                aluno_id INTEGER NOT NULL,
-                nome TEXT NOT NULL,
-                email TEXT,
-                matricula TEXT NOT NULL,
-                cpf TEXT,
-                cpf_responsavel TEXT,
-                endereco TEXT,
-                serie_id INTEGER,
-                data_nascimento DATE,
-                responsavel TEXT,
-                telefone TEXT,
-                data_cadastro DATETIME,
-                data_exclusao DATETIME DEFAULT CURRENT_TIMESTAMP,
-                motivo_exclusao TEXT
-            )''')
-
-            # Criar índices
-            if self.usar_postgresql:
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_alunos_serie ON alunos(serie_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_frequencia_aluno ON frequencia(aluno_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_notas_aluno ON notas(aluno_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_notas_professor ON notas(professor_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_prof_disciplina ON professor_disciplina(professor_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_prof_serie ON professor_serie(professor_id)')
-            else:
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_alunos_serie ON alunos(serie_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_frequencia_aluno ON frequencia(aluno_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_notas_aluno ON notas(aluno_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_notas_professor ON notas(professor_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_prof_disciplina ON professor_disciplina(professor_id)')
-                cursor.execute('CREATE INDEX IF NOT EXISTS idx_prof_serie ON professor_serie(professor_id)')
-
-            conn.commit()
-            print("✓ Banco de dados criado com sucesso!")
-
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao criar banco de dados: {e}")
-            raise
-        finally:
-            conn.close()
-
-    # ===== OPERAÇÕES COM PROFESSORES =====
-
-    def adicionar_professor(self, nome: str, email: str, senha: str, cpf: str = '', 
-                           data_nascimento: str = '', celular: str = '', 
-                           endereco: str = '', foto: str = '') -> Optional[int]:
-        """Adiciona um novo professor"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        try:
-            senha_hash = self.hash_senha(senha)
-            
-            if self.usar_postgresql:
-                cursor.execute('''INSERT INTO professores 
-                    (nome, email, senha, cpf, data_nascimento, celular, endereco, foto)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id''',
-                    (nome, email, senha_hash, cpf, data_nascimento, celular, endereco, foto))
-                professor_id = cursor.fetchone()[0]
-            else:
-                cursor.execute('''INSERT INTO professores 
-                    (nome, email, senha, cpf, data_nascimento, celular, endereco, foto)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                    (nome, email, senha_hash, cpf, data_nascimento, celular, endereco, foto))
-                professor_id = cursor.lastrowid
-
-            conn.commit()
-            print(f"✓ Professor {nome} cadastrado com sucesso!")
-            return professor_id
-
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao adicionar professor: {e}")
+    def garantir_administrador_inicial(self, email: str, senha: str, nome: str = 'Administrador') -> Optional[int]:
+        """Cria o primeiro administrador se ainda não existir nenhum."""
+        existente = self.um("SELECT id FROM usuarios WHERE papel = 'administrador'")
+        if existente:
             return None
-        finally:
-            conn.close()
+        return self.criar_usuario(nome, email, senha, 'administrador')
 
-    def verificar_login_professor(self, email: str, senha: str) -> Optional[Dict]:
-        """Verifica o login do professor"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
+    def criar_usuario(self, nome: str, email: str, senha: str, papel: str) -> int:
+        if papel not in PAPEIS_STAFF:
+            raise ErroNegocio('Perfil inválido')
         try:
-            if self.usar_postgresql:
-                cursor.execute('SELECT id, nome, senha FROM professores WHERE email = %s', (email,))
-            else:
-                cursor.execute('SELECT id, nome, senha FROM professores WHERE email = ?', (email,))
-            
-            resultado = cursor.fetchone()
-            
-            if resultado and self.verificar_senha(senha, resultado['senha']):
-                return {'id': resultado['id'], 'nome': resultado['nome']}
-            return None
+            with self.transacao() as t:
+                return t.inserir(
+                    'INSERT INTO usuarios (nome, email, senha, papel) VALUES (?, ?, ?, ?)',
+                    (nome, email.lower(), self.hash_senha(senha), papel))
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Email já cadastrado')
 
-        except Exception as e:
-            print(f"❌ Erro ao verificar login: {e}")
+    def listar_usuarios(self) -> List[Dict]:
+        return self.consultar('SELECT id, nome, email, papel, ativo, ultimo_login, data_cadastro '
+                              'FROM usuarios ORDER BY nome')
+
+    def obter_usuario_por_id(self, usuario_id: int) -> Optional[Dict]:
+        return self.um('SELECT id, nome, email, papel, ativo, ultimo_login, data_cadastro '
+                       'FROM usuarios WHERE id = ?', (usuario_id,))
+
+    def _ultimo_admin_ativo(self, t: _Transacao, usuario_id: int) -> bool:
+        outros = t.um("SELECT COUNT(*) AS total FROM usuarios "
+                      "WHERE papel = 'administrador' AND ativo = ? AND id != ?",
+                      (True, usuario_id))
+        return outros['total'] == 0
+
+    def atualizar_usuario(self, usuario_id: int, nome=None, email=None, senha=None,
+                          papel=None, ativo=None) -> bool:
+        if papel is not None and papel not in PAPEIS_STAFF:
+            raise ErroNegocio('Perfil inválido')
+        campos, valores = [], []
+        if _nulo(nome):
+            campos.append('nome = ?'); valores.append(nome.strip())
+        if _nulo(email):
+            campos.append('email = ?'); valores.append(email.strip().lower())
+        if _nulo(senha):
+            campos.append('senha = ?'); valores.append(self.hash_senha(senha))
+        if papel is not None:
+            campos.append('papel = ?'); valores.append(papel)
+        if ativo is not None:
+            campos.append('ativo = ?'); valores.append(bool(ativo))
+        if not campos:
+            return False
+        try:
+            with self.transacao() as t:
+                atual = t.um('SELECT papel, ativo FROM usuarios WHERE id = ?', (usuario_id,))
+                if not atual:
+                    return False
+                perde_admin = atual['papel'] == 'administrador' and (
+                    (papel is not None and papel != 'administrador') or ativo is False)
+                if perde_admin and self._ultimo_admin_ativo(t, usuario_id):
+                    raise ErroNegocio('Não é possível remover ou desativar o último administrador')
+                return t.executar(f"UPDATE usuarios SET {', '.join(campos)} WHERE id = ?",
+                                  tuple(valores) + (usuario_id,)) > 0
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Email já cadastrado')
+
+    def excluir_usuario(self, usuario_id: int) -> bool:
+        with self.transacao() as t:
+            atual = t.um('SELECT papel FROM usuarios WHERE id = ?', (usuario_id,))
+            if not atual:
+                return False
+            if atual['papel'] == 'administrador' and self._ultimo_admin_ativo(t, usuario_id):
+                raise ErroNegocio('Não é possível excluir o último administrador')
+            return t.executar('DELETE FROM usuarios WHERE id = ?', (usuario_id,)) > 0
+
+    def verificar_login_usuario(self, email: str, senha: str, papel: Optional[str] = None) -> Optional[Dict]:
+        """Valida credenciais de administrador/secretaria/coordenador."""
+        usuario = self.um('SELECT id, nome, email, senha, papel, ativo FROM usuarios WHERE email = ?',
+                          (email.strip().lower(),))
+        if not usuario or not usuario['ativo'] or not self.verificar_senha(senha, usuario['senha']):
             return None
-        finally:
-            conn.close()
+        if papel and usuario['papel'] != papel:
+            return None
+        self.executar('UPDATE usuarios SET ultimo_login = ? WHERE id = ?', (_ts(_agora()), usuario['id']))
+        return {k: usuario[k] for k in ('id', 'nome', 'email', 'papel')}
+
+    # ===== SEGURANÇA: BLOQUEIO DE LOGIN, TOKENS REVOGADOS E AUDITORIA =====
+
+    def segundos_bloqueio_login(self, chave: str) -> int:
+        registro = self.um('SELECT bloqueado_ate FROM login_tentativas WHERE chave = ?', (chave,))
+        if not registro or not registro['bloqueado_ate']:
+            return 0
+        restante = (datetime.fromisoformat(registro['bloqueado_ate']) - _agora()).total_seconds()
+        return max(0, int(restante))
+
+    def registrar_falha_login(self, chave: str, max_falhas: int = 5, minutos_bloqueio: int = 15):
+        with self.transacao() as t:
+            registro = t.um('SELECT falhas, bloqueado_ate FROM login_tentativas WHERE chave = ?', (chave,))
+            if not registro:
+                falhas, bloqueio = 1, None
+                t.executar('INSERT INTO login_tentativas (chave, falhas) VALUES (?, ?)', (chave, falhas))
+            else:
+                falhas = registro['falhas'] + 1
+                bloqueio = None
+            if falhas >= max_falhas:
+                bloqueio = _ts(_agora() + timedelta(minutes=minutos_bloqueio))
+                falhas = 0
+            t.executar('UPDATE login_tentativas SET falhas = ?, bloqueado_ate = ? WHERE chave = ?',
+                       (falhas, bloqueio, chave))
+
+    def limpar_falhas_login(self, chave: str):
+        self.executar('DELETE FROM login_tentativas WHERE chave = ?', (chave,))
+
+    def revogar_token(self, jti: str, expira_em: datetime):
+        with self.transacao() as t:
+            t.executar('DELETE FROM tokens_revogados WHERE expira_em < ?', (_ts(_agora()),))
+            if not t.um('SELECT jti FROM tokens_revogados WHERE jti = ?', (jti,)):
+                t.executar('INSERT INTO tokens_revogados (jti, expira_em) VALUES (?, ?)',
+                           (jti, _ts(expira_em)))
+
+    def token_revogado(self, jti: str) -> bool:
+        return self.um('SELECT jti FROM tokens_revogados WHERE jti = ?', (jti,)) is not None
+
+    def registrar_auditoria(self, usuario_tipo: Optional[str], usuario_id: Optional[int], acao: str,
+                            entidade: str = '', entidade_id: Any = None, detalhes: str = '',
+                            ip: str = ''):
+        """Nunca interrompe a operação principal se o log falhar."""
+        try:
+            self.executar(
+                'INSERT INTO auditoria (usuario_tipo, usuario_id, acao, entidade, entidade_id, detalhes, ip) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (usuario_tipo, usuario_id, acao, entidade,
+                 None if entidade_id is None else str(entidade_id), detalhes, ip))
+        except Exception as e:
+            print(f'Falha ao registrar auditoria: {e}')
+
+    def listar_auditoria(self, limite: int = 200) -> List[Dict]:
+        return self.consultar('SELECT * FROM auditoria ORDER BY id DESC LIMIT ?', (int(limite),))
+
+    # ===== PROFESSORES =====
+
+    def adicionar_professor(self, nome: str, email: str, senha: str, cpf: str = '',
+                            data_nascimento: str = '', celular: str = '', endereco: str = '',
+                            foto: str = '') -> int:
+        try:
+            with self.transacao() as t:
+                return t.inserir(
+                    '''INSERT INTO professores (nome, email, senha, cpf, data_nascimento, celular, endereco, foto)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (nome, email.lower(), self.hash_senha(senha), _nulo(cpf), _nulo(data_nascimento),
+                     _nulo(celular), _nulo(endereco), _nulo(foto)))
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Email já cadastrado')
+
+    def atualizar_professor(self, professor_id: int, nome=None, email=None, cpf=None,
+                            data_nascimento=None, celular=None, endereco=None, foto=None,
+                            senha=None) -> bool:
+        campos, valores = [], []
+        for coluna, valor, obrigatorio in (
+                ('nome', nome, True), ('email', email, True), ('cpf', cpf, False),
+                ('data_nascimento', data_nascimento, False), ('celular', celular, False),
+                ('endereco', endereco, False), ('foto', foto, False)):
+            if valor is None or (obrigatorio and not _nulo(valor)):
+                continue
+            if coluna == 'email':
+                valor = valor.strip().lower()
+            campos.append(f'{coluna} = ?')
+            valores.append(valor if obrigatorio else _nulo(valor))
+        if _nulo(senha):
+            campos.append('senha = ?')
+            valores.append(self.hash_senha(senha))
+        if not campos:
+            return False
+        try:
+            return self.executar(f"UPDATE professores SET {', '.join(campos)} WHERE id = ?",
+                                 tuple(valores) + (professor_id,)) > 0
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Email já cadastrado para outro professor')
 
     def listar_professores(self) -> List[Dict]:
-        """Lista todos os professores"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+        return self.consultar(f"SELECT {', '.join(_CAMPOS_PROFESSOR)} FROM professores ORDER BY nome")
 
+    def obter_professor_por_id(self, professor_id: int) -> Optional[Dict]:
+        return self.um(f"SELECT {', '.join(_CAMPOS_PROFESSOR)} FROM professores WHERE id = ?",
+                       (professor_id,))
+
+    def adicionar_disciplina_professor(self, professor_id: int, disciplina_id: int) -> bool:
         try:
-            cursor.execute('SELECT * FROM professores ORDER BY nome')
-            return [dict(row) for row in cursor.fetchall()]
-        finally:
-            conn.close()
+            self.executar('INSERT INTO professor_disciplina (professor_id, disciplina_id) VALUES (?, ?)',
+                          (professor_id, disciplina_id))
+            return True
+        except ERROS_INTEGRIDADE:
+            return False
 
-    # ===== OPERAÇÕES COM ALUNOS =====
-
-    def gerar_matricula(self) -> Optional[str]:
-        """Gera uma matrícula automática único"""
+    def adicionar_serie_professor(self, professor_id: int, serie_id: int) -> bool:
         try:
-            letras = ''.join(random.choices(string.ascii_uppercase, k=3))
-            numeros = ''.join(random.choices(string.digits, k=5))
-            ano = datetime.now().year
-            matricula = f"{letras}{numeros}/{ano}"
+            self.executar('INSERT INTO professor_serie (professor_id, serie_id) VALUES (?, ?)',
+                          (professor_id, serie_id))
+            return True
+        except ERROS_INTEGRIDADE:
+            return False
 
-            conn = self.conexao()
-            cursor = conn.cursor()
-            
-            if self.usar_postgresql:
-                cursor.execute('SELECT id FROM alunos WHERE matricula = %s', (matricula,))
-            else:
-                cursor.execute('SELECT id FROM alunos WHERE matricula = ?', (matricula,))
+    def remover_serie_professor(self, professor_id: int, serie_id: int) -> bool:
+        with self.transacao() as t:
+            t.executar('DELETE FROM professor_disciplina_serie WHERE professor_id = ? AND serie_id = ?',
+                       (professor_id, serie_id))
+            return t.executar('DELETE FROM professor_serie WHERE professor_id = ? AND serie_id = ?',
+                              (professor_id, serie_id)) > 0
 
-            if cursor.fetchone():
-                conn.close()
-                return self.gerar_matricula()
+    def obter_disciplinas_professor(self, professor_id: int) -> List[Dict]:
+        return self.consultar(
+            '''SELECT d.id, d.nome FROM disciplinas d
+               JOIN professor_disciplina pd ON d.id = pd.disciplina_id
+               WHERE pd.professor_id = ? ORDER BY d.nome''', (professor_id,))
 
-            conn.close()
-            return matricula
+    def obter_series_professor(self, professor_id: int, somente_abertas: bool = False) -> List[Dict]:
+        sql = '''SELECT s.id, s.nome, s.ano, s.ano_letivo_id, s.nivel_id, s.turno FROM series s
+                 JOIN professor_serie ps ON s.id = ps.serie_id
+                 LEFT JOIN anos_letivos al ON al.id = s.ano_letivo_id
+                 WHERE ps.professor_id = ?'''
+        if somente_abertas:
+            sql += " AND (al.status IS NULL OR al.status != 'encerrado')"
+        return self.consultar(sql + ' ORDER BY s.ano DESC, s.nome', (professor_id,))
 
-        except Exception as e:
-            print(f"❌ Erro ao gerar matrícula: {e}")
+    def adicionar_disciplina_professor_serie(self, professor_id: int, disciplina_id: int,
+                                             serie_id: int) -> bool:
+        try:
+            self.executar('''INSERT INTO professor_disciplina_serie (professor_id, disciplina_id, serie_id)
+                             VALUES (?, ?, ?)''', (professor_id, disciplina_id, serie_id))
+            return True
+        except ERROS_INTEGRIDADE:
+            return False
+
+    def obter_disciplinas_professor_serie(self, professor_id: int, serie_id: int) -> List[Dict]:
+        return self.consultar(
+            '''SELECT d.id, d.nome FROM disciplinas d
+               JOIN professor_disciplina_serie pds ON d.id = pds.disciplina_id
+               WHERE pds.professor_id = ? AND pds.serie_id = ? ORDER BY d.nome''',
+            (professor_id, serie_id))
+
+    def remover_disciplina_professor_serie(self, professor_id: int, disciplina_id: int,
+                                           serie_id: int) -> bool:
+        return self.executar(
+            '''DELETE FROM professor_disciplina_serie
+               WHERE professor_id = ? AND disciplina_id = ? AND serie_id = ?''',
+            (professor_id, disciplina_id, serie_id)) > 0
+
+    def disciplinas_permitidas_professor(self, professor_id: int, serie_id: int) -> List[str]:
+        """Nomes das disciplinas que o professor pode lançar na turma."""
+        disciplinas = self.obter_disciplinas_professor_serie(professor_id, serie_id)
+        if not disciplinas:
+            disciplinas = self.obter_disciplinas_professor(professor_id)
+        return [d['nome'] for d in disciplinas]
+
+    def verificar_login_professor_com_turmas(self, email: str, senha: str) -> Optional[Dict]:
+        professor = self.um('SELECT id, nome, senha FROM professores WHERE email = ?',
+                            (email.strip().lower(),))
+        if not professor or not self.verificar_senha(senha, professor['senha']):
             return None
+        return {'id': professor['id'], 'nome': professor['nome'],
+                'turmas': self.obter_series_professor(professor['id'], somente_abertas=True)}
 
-    def adicionar_aluno(self, nome: str, email: str, cpf: str, cpf_responsavel: str,
-                       endereco: str, senha: str, serie_id: int,
-                       data_nascimento: str = '', responsavel: str = '', 
-                       telefone: str = '') -> Optional[int]:
-        """Adiciona um novo aluno"""
-        try:
-            matricula = self.gerar_matricula()
-            if not matricula:
-                return None
+    def professor_pode_acessar_turma(self, professor_id: int, serie_id: int) -> bool:
+        return self.um('SELECT 1 AS ok FROM professor_serie WHERE professor_id = ? AND serie_id = ?',
+                       (professor_id, serie_id)) is not None
 
-            senha_hash = self.hash_senha(senha)
-            conn = self.conexao()
-            cursor = conn.cursor()
+    def aluno_pode_acessar_turma(self, aluno_id: int, serie_id: int) -> bool:
+        return self.um('SELECT 1 AS ok FROM alunos WHERE id = ? AND serie_id = ?',
+                       (aluno_id, serie_id)) is not None
 
-            if self.usar_postgresql:
-                cursor.execute('''INSERT INTO alunos 
-                    (nome, email, matricula, cpf, cpf_responsavel, endereco, senha, 
-                     serie_id, data_nascimento, responsavel, telefone)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id''',
-                    (nome, email, matricula, cpf, cpf_responsavel, endereco, senha_hash,
-                     serie_id, data_nascimento, responsavel, telefone))
-                aluno_id = cursor.fetchone()[0]
+    # ===== SÉRIES =====
+
+    # ===== TURMAS (tabela "series": um nível dentro de um ano letivo) =====
+
+    _SQL_TURMA = '''SELECT s.*, n.nome AS nivel_nome, al.status AS ano_letivo_status,
+                           (SELECT COUNT(*) FROM matriculas m WHERE m.serie_id = s.id
+                             AND m.status = 'cursando') AS ocupacao
+                    FROM series s LEFT JOIN niveis n ON n.id = s.nivel_id
+                    LEFT JOIN anos_letivos al ON al.id = s.ano_letivo_id'''
+
+    def _validar_dados_turma(self, t: _Transacao, campos: Dict[str, Any]) -> Dict[str, Any]:
+        if campos.get('nivel_id') and not t.um('SELECT id FROM niveis WHERE id = ?', (campos['nivel_id'],)):
+            raise ErroNegocio('Nível não encontrado')
+        if campos.get('turno') and campos['turno'] not in ('manha', 'tarde', 'integral'):
+            raise ErroNegocio('Turno inválido (manha, tarde ou integral)')
+        if 'vagas' in campos:
+            campos['vagas'] = campos['vagas'] or None
+            if campos['vagas'] is not None and campos['vagas'] < 1:
+                raise ErroNegocio('O número de vagas deve ser maior que zero')
+        return campos
+
+    def adicionar_serie(self, nome: str, ano: Optional[int] = None, descricao: str = '',
+                        ano_letivo_id: Optional[int] = None, nivel_id: Optional[int] = None,
+                        turno: Optional[str] = None, sala: Optional[str] = None,
+                        vagas: Optional[int] = None) -> int:
+        with self.transacao() as t:
+            if ano_letivo_id:
+                letivo = t.um('SELECT * FROM anos_letivos WHERE id = ?', (ano_letivo_id,))
+                if not letivo:
+                    raise ErroNegocio('Ano letivo não encontrado')
+                ano = letivo['ano']
+            elif ano:
+                ano_letivo_id = self._garantir_ano_letivo(t, ano)
             else:
-                cursor.execute('''INSERT INTO alunos 
-                    (nome, email, matricula, cpf, cpf_responsavel, endereco, senha, 
-                     serie_id, data_nascimento, responsavel, telefone)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                    (nome, email, matricula, cpf, cpf_responsavel, endereco, senha_hash,
-                     serie_id, data_nascimento, responsavel, telefone))
-                aluno_id = cursor.lastrowid
+                raise ErroNegocio('Informe o ano letivo da turma')
+            if t.um('SELECT status FROM anos_letivos WHERE id = ?', (ano_letivo_id,))['status'] == 'encerrado':
+                raise ErroNegocio('Não é possível criar turmas em um ano letivo encerrado')
+            extras = self._validar_dados_turma(t, {'nivel_id': nivel_id, 'turno': _nulo(turno), 'vagas': vagas})
+            return t.inserir(
+                '''INSERT INTO series (nome, ano, descricao, ano_letivo_id, nivel_id, turno, sala, vagas)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                (nome, ano, descricao, ano_letivo_id, extras['nivel_id'], extras['turno'], _nulo(sala),
+                 extras['vagas']))
 
-            conn.commit()
-            print(f"✓ Aluno {nome} cadastrado! Matrícula: {matricula}")
-            return aluno_id
+    def listar_series(self, ano_letivo_id: Optional[int] = None) -> List[Dict]:
+        sql, params = self._SQL_TURMA, ()
+        if ano_letivo_id:
+            sql += ' WHERE s.ano_letivo_id = ?'
+            params = (ano_letivo_id,)
+        return self.consultar(sql + ' ORDER BY s.ano DESC, n.ordem, s.nome', params)
 
-        except Exception as e:
-            print(f"❌ Erro ao adicionar aluno: {e}")
-            return None
-        finally:
-            conn.close()
+    def obter_serie_por_id(self, serie_id: int) -> Optional[Dict]:
+        return self.um(self._SQL_TURMA + ' WHERE s.id = ?', (serie_id,))
 
-    def verificar_login_aluno(self, email: str, senha: str) -> Optional[Dict]:
-        """Verifica o login do aluno"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+    def editar_serie(self, serie_id: int, **campos) -> bool:
+        """Atualiza só os campos informados (nome, descricao, ano, ano_letivo_id, nivel_id, turno, sala, vagas)."""
+        permitidos = ('nome', 'descricao', 'ano', 'ano_letivo_id', 'nivel_id', 'turno', 'sala', 'vagas')
+        campos = {k: v for k, v in campos.items() if k in permitidos}
+        if not campos:
+            return False
+        for chave in ('turno', 'sala', 'nivel_id'):
+            if chave in campos:
+                campos[chave] = _nulo(campos[chave])
+        with self.transacao() as t:
+            atual = t.um('SELECT * FROM series WHERE id = ?', (serie_id,))
+            if not atual:
+                return False
+            campos = self._validar_dados_turma(t, campos)
+            novo_ano_letivo = campos.pop('ano_letivo_id', None)
+            novo_ano = campos.pop('ano', None)
+            if novo_ano_letivo is None and novo_ano and novo_ano != atual['ano']:
+                novo_ano_letivo = self._garantir_ano_letivo(t, novo_ano)
+            if novo_ano_letivo and novo_ano_letivo != atual['ano_letivo_id']:
+                if t.um('SELECT id FROM matriculas WHERE serie_id = ?', (serie_id,)):
+                    raise ErroNegocio('A turma já tem matrículas: não é possível mudar o ano letivo')
+                letivo = t.um('SELECT * FROM anos_letivos WHERE id = ?', (novo_ano_letivo,))
+                if not letivo:
+                    raise ErroNegocio('Ano letivo não encontrado')
+                campos.update({'ano_letivo_id': letivo['id'], 'ano': letivo['ano']})
+            if 'nivel_id' in campos:
+                t.executar("UPDATE matriculas SET nivel_id = ? WHERE serie_id = ? AND status = 'cursando'",
+                           (campos['nivel_id'], serie_id))
+            sets = ', '.join(f'{c} = ?' for c in campos)
+            return t.executar(f'UPDATE series SET {sets} WHERE id = ?', tuple(campos.values()) + (serie_id,)) > 0
 
+    def excluir_serie(self, serie_id: int) -> bool:
+        with self.transacao() as t:
+            total = t.um('SELECT COUNT(*) AS total FROM alunos WHERE serie_id = ?', (serie_id,))['total']
+            if total:
+                raise ErroNegocio(f'A série possui {total} aluno(s) e não pode ser excluída')
+            if t.um('SELECT id FROM matriculas WHERE serie_id = ?', (serie_id,)):
+                raise ErroNegocio('A turma tem matrículas registradas (histórico) e não pode ser excluída')
+            for tabela in ('professor_disciplina_serie', 'professor_serie', 'atividades'):
+                t.executar(f'DELETE FROM {tabela} WHERE serie_id = ?', (serie_id,))
+            return t.executar('DELETE FROM series WHERE id = ?', (serie_id,)) > 0
+
+    # ===== DISCIPLINAS =====
+
+    def adicionar_disciplina(self, nome: str, descricao: str = '') -> int:
         try:
-            if self.usar_postgresql:
-                cursor.execute('''
-                    SELECT a.id, a.nome, a.matricula, a.serie_id, s.nome as serie_nome, s.ano, a.senha
-                    FROM alunos a JOIN series s ON a.serie_id = s.id WHERE a.email = %s
-                ''', (email,))
-            else:
-                cursor.execute('''
-                    SELECT a.id, a.nome, a.matricula, a.serie_id, s.nome as serie_nome, s.ano, a.senha
-                    FROM alunos a JOIN series s ON a.serie_id = s.id WHERE a.email = ?
-                ''', (email,))
-
-            resultado = cursor.fetchone()
-
-            if resultado and self.verificar_senha(senha, resultado['senha']):
-                return {
-                    'id': resultado['id'],
-                    'nome': resultado['nome'],
-                    'matricula': resultado['matricula'],
-                    'serie_id': resultado['serie_id'],
-                    'serie_nome': resultado['serie_nome'],
-                    'ano': resultado['ano']
-                }
-            return None
-
-        except Exception as e:
-            print(f"❌ Erro ao verificar login: {e}")
-            return None
-        finally:
-            conn.close()
-
-    def listar_alunos(self, serie_id: Optional[int] = None) -> List[Dict]:
-        """Lista alunos, opcionalmente filtrado por série"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        try:
-            if serie_id:
-                if self.usar_postgresql:
-                    cursor.execute('SELECT * FROM alunos WHERE serie_id = %s ORDER BY nome', (serie_id,))
-                else:
-                    cursor.execute('SELECT * FROM alunos WHERE serie_id = ? ORDER BY nome', (serie_id,))
-            else:
-                cursor.execute('SELECT * FROM alunos ORDER BY nome')
-
-            return [dict(row) for row in cursor.fetchall()]
-
-        finally:
-            conn.close()
-
-    # ===== OPERAÇÕES COM SÉRIES =====
-
-    def adicionar_serie(self, nome: str, ano: int, descricao: str = '') -> Optional[int]:
-        """Adiciona uma nova série"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        try:
-            if self.usar_postgresql:
-                cursor.execute('''INSERT INTO series (nome, ano, descricao)
-                    VALUES (%s, %s, %s) RETURNING id''', (nome, ano, descricao))
-                serie_id = cursor.fetchone()[0]
-            else:
-                cursor.execute('''INSERT INTO series (nome, ano, descricao)
-                    VALUES (?, ?, ?)''', (nome, ano, descricao))
-                serie_id = cursor.lastrowid
-
-            conn.commit()
-            print(f"✓ Série {nome} cadastrada com sucesso!")
-            return serie_id
-
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao adicionar série: {e}")
-            return None
-        finally:
-            conn.close()
-
-    def listar_series(self) -> List[Dict]:
-        """Lista todas as séries"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        try:
-            cursor.execute('SELECT * FROM series ORDER BY ano, nome')
-            return [dict(row) for row in cursor.fetchall()]
-        finally:
-            conn.close()
-
-    # ===== OPERAÇÕES COM DISCIPLINAS =====
-
-    def adicionar_disciplina(self, nome: str, descricao: str = '') -> Optional[int]:
-        """Adiciona uma nova disciplina"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        try:
-            if self.usar_postgresql:
-                cursor.execute('''INSERT INTO disciplinas (nome, descricao)
-                    VALUES (%s, %s) RETURNING id''', (nome, descricao))
-                disciplina_id = cursor.fetchone()[0]
-            else:
-                cursor.execute('''INSERT INTO disciplinas (nome, descricao)
-                    VALUES (?, ?)''', (nome, descricao))
-                disciplina_id = cursor.lastrowid
-
-            conn.commit()
-            print(f"✓ Disciplina {nome} cadastrada com sucesso!")
-            return disciplina_id
-
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao adicionar disciplina: {e}")
-            return None
-        finally:
-            conn.close()
+            with self.transacao() as t:
+                return t.inserir('INSERT INTO disciplinas (nome, descricao) VALUES (?, ?)',
+                                 (nome, descricao))
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Já existe uma disciplina com esse nome')
 
     def listar_disciplinas(self) -> List[Dict]:
-        """Lista todas as disciplinas"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+        return self.consultar('SELECT * FROM disciplinas ORDER BY nome')
 
+    def editar_disciplina(self, disciplina_id: int, nome=None, descricao=None) -> bool:
+        campos, valores = [], []
+        for coluna, valor in (('nome', nome), ('descricao', descricao)):
+            if valor is not None:
+                campos.append(f'{coluna} = ?')
+                valores.append(valor)
+        if not campos:
+            return False
         try:
-            cursor.execute('SELECT * FROM disciplinas ORDER BY nome')
-            return [dict(row) for row in cursor.fetchall()]
-        finally:
-            conn.close()
+            return self.executar(f"UPDATE disciplinas SET {', '.join(campos)} WHERE id = ?",
+                                 tuple(valores) + (disciplina_id,)) > 0
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Já existe uma disciplina com esse nome')
 
-    # ===== OPERAÇÕES COM NOTAS =====
+    def excluir_disciplina(self, disciplina_id: int) -> bool:
+        with self.transacao() as t:
+            for tabela in ('professor_disciplina_serie', 'professor_disciplina'):
+                t.executar(f'DELETE FROM {tabela} WHERE disciplina_id = ?', (disciplina_id,))
+            return t.executar('DELETE FROM disciplinas WHERE id = ?', (disciplina_id,)) > 0
 
-    def registrar_nota(self, aluno_id: int, professor_id: int, disciplina: str, nota: float,
-                      bimestre: int, observacao: str = '', avm: Optional[float] = None,
-                      avb: Optional[float] = None, rec: Optional[float] = None) -> Optional[int]:
-        """Registra uma nota para um aluno"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+    # ===== ALUNOS =====
 
+    def gerar_matricula(self, t: Optional[_Transacao] = None) -> str:
+        """Matrícula única no formato ABC12345/AAAA."""
+        for _ in range(20):
+            matricula = '{}{}/{}'.format(
+                ''.join(random.choices(string.ascii_uppercase, k=3)),
+                ''.join(random.choices(string.digits, k=5)),
+                datetime.now().year)
+            existe = (t.um if t else self.um)('SELECT id FROM alunos WHERE matricula = ?', (matricula,))
+            if not existe:
+                return matricula
+        raise ErroNegocio('Não foi possível gerar uma matrícula única')
+
+    def adicionar_aluno(self, nome: str, email: str, cpf: str, cpf_responsavel: str, endereco: str,
+                        senha: str, serie_id: int, data_nascimento: str = '', responsavel: str = '',
+                        telefone: str = '', foto: Optional[str] = None,
+                        permitir_excedente: bool = False) -> Dict[str, Any]:
+        """Cadastra o aluno e já o matricula na turma. Retorna {'id', 'matricula'}."""
         try:
-            mb = None
-            if avm is not None and avb is not None:
-                mb = (float(avm) + float(avb)) / 2
-                if mb < 6 and rec is not None:
-                    maior_nota = max(float(avm), float(avb))
-                    mb = (maior_nota + float(rec)) / 2
-                    observacao = f"{observacao} [REC ativada]".strip()
+            with self.transacao() as t:
+                turma = t.um('SELECT * FROM series WHERE id = ?', (serie_id,))
+                if not turma:
+                    raise ErroNegocio('Série não encontrada')
+                matricula = self.gerar_matricula(t)
+                aluno_id = t.inserir(
+                    '''INSERT INTO alunos (nome, email, matricula, cpf, cpf_responsavel, endereco, senha,
+                                           serie_id, data_nascimento, responsavel, telefone, foto, situacao)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo')''',
+                    (nome, _nulo(email) and email.lower(), matricula, _nulo(cpf), _nulo(cpf_responsavel),
+                     _nulo(endereco), self.hash_senha(senha), serie_id, _nulo(data_nascimento),
+                     _nulo(responsavel), _nulo(telefone), foto))
+                self._criar_matricula(t, aluno_id, turma, 'matricula', permitir_excedente)
+                if _nulo(responsavel):
+                    self._vincular_responsavel(t, aluno_id, {'nome': responsavel, 'cpf': cpf_responsavel,
+                                                             'telefone': telefone},
+                                               'responsavel_legal', True, True, sincronizar=False)
+            return {'id': aluno_id, 'matricula': matricula}
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('CPF já cadastrado para outro aluno')
 
-            if nota is None and mb is not None:
-                nota = mb
+    def atualizar_aluno(self, aluno_id: int, nome=None, email=None, cpf=None, cpf_responsavel=None,
+                        endereco=None, serie_id=None, data_nascimento=None, responsavel=None,
+                        telefone=None, senha=None, foto=None, permitir_excedente: bool = False) -> bool:
+        campos, valores = [], []
+        for coluna, valor, obrigatorio in (
+                ('nome', nome, True), ('email', email, False), ('cpf', cpf, True),
+                ('cpf_responsavel', cpf_responsavel, False), ('endereco', endereco, False),
+                ('data_nascimento', data_nascimento, False), ('responsavel', responsavel, False),
+                ('telefone', telefone, False), ('foto', foto, True)):
+            if valor is None or (obrigatorio and not _nulo(valor)):
+                continue
+            campos.append(f'{coluna} = ?')
+            valores.append(_nulo(valor))
+        if serie_id not in (None, ''):
+            campos.append('serie_id = ?')
+            valores.append(int(serie_id))
+        if _nulo(senha):
+            campos.append('senha = ?')
+            valores.append(self.hash_senha(senha))
+        if not campos:
+            return False
+        try:
+            with self.transacao() as t:
+                if serie_id not in (None, ''):
+                    turma = t.um('SELECT * FROM series WHERE id = ?', (int(serie_id),))
+                    if not turma:
+                        raise ErroNegocio('Série não encontrada')
+                    self._mudar_turma_matricula(t, aluno_id, turma, permitir_excedente)
+                result = t.executar(f"UPDATE alunos SET {', '.join(campos)} WHERE id = ?",
+                                    tuple(valores) + (aluno_id,)) > 0
+                if responsavel is not None or cpf_responsavel is not None or telefone is not None:
+                    self._atualizar_principal_pelo_legado(t, aluno_id)
+                return result
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('CPF já cadastrado para outro aluno')
 
-            if self.usar_postgresql:
-                cursor.execute('''INSERT INTO notas 
-                    (aluno_id, professor_id, disciplina, nota, bimestre, observacao, avm, avb, rec, mb)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id''',
-                    (aluno_id, professor_id, disciplina, nota, bimestre, observacao, avm, avb, rec, mb))
-                nota_id = cursor.fetchone()[0]
-            else:
-                cursor.execute('''INSERT INTO notas 
-                    (aluno_id, professor_id, disciplina, nota, bimestre, observacao, avm, avb, rec, mb)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                    (aluno_id, professor_id, disciplina, nota, bimestre, observacao, avm, avb, rec, mb))
-                nota_id = cursor.lastrowid
-
-            conn.commit()
-            print(f"✓ Nota registrada para aluno ID {aluno_id} - MB: {mb}")
-            return nota_id
-
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao registrar nota: {e}")
+    def _login_aluno(self, campo: str, valor: str, senha: str) -> Optional[Dict]:
+        aluno = self.um(
+            f'''SELECT a.id, a.nome, a.matricula, a.serie_id, a.situacao, s.nome AS serie_nome, s.ano, a.senha
+                FROM alunos a JOIN series s ON a.serie_id = s.id WHERE a.{campo} = ?''', (valor,))
+        if not aluno or aluno['situacao'] != 'ativo' or not self.verificar_senha(senha, aluno['senha']):
             return None
-        finally:
-            conn.close()
+        aluno.pop('senha')
+        return aluno
 
-    def obter_notas_aluno(self, aluno_id: int, bimestre: Optional[int] = None) -> List[Dict]:
-        """Obtém as notas de um aluno"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+    def verificar_login_aluno(self, email: str, senha: str) -> Optional[Dict]:
+        return self._login_aluno('email', email.strip().lower(), senha)
 
-        try:
-            if bimestre:
-                if self.usar_postgresql:
-                    cursor.execute('''SELECT n.*, p.nome as professor_nome
-                        FROM notas n JOIN professores p ON n.professor_id = p.id
-                        WHERE n.aluno_id = %s AND n.bimestre = %s ORDER BY n.disciplina''',
-                        (aluno_id, bimestre))
-                else:
-                    cursor.execute('''SELECT n.*, p.nome as professor_nome
-                        FROM notas n JOIN professores p ON n.professor_id = p.id
-                        WHERE n.aluno_id = ? AND n.bimestre = ? ORDER BY n.disciplina''',
-                        (aluno_id, bimestre))
-            else:
-                if self.usar_postgresql:
-                    cursor.execute('''SELECT n.*, p.nome as professor_nome
-                        FROM notas n JOIN professores p ON n.professor_id = p.id
-                        WHERE n.aluno_id = %s ORDER BY n.bimestre, n.disciplina''', (aluno_id,))
-                else:
-                    cursor.execute('''SELECT n.*, p.nome as professor_nome
-                        FROM notas n JOIN professores p ON n.professor_id = p.id
-                        WHERE n.aluno_id = ? ORDER BY n.bimestre, n.disciplina''', (aluno_id,))
+    def verificar_login_aluno_por_matricula(self, matricula: str, senha: str) -> Optional[Dict]:
+        return self._login_aluno('matricula', matricula.strip().upper(), senha)
 
-            return [dict(row) for row in cursor.fetchall()]
+    def listar_alunos(self, serie_id: Optional[int] = None, series_ids: Optional[List[int]] = None,
+                      situacao: Optional[str] = 'ativo') -> List[Dict]:
+        """situacao: 'ativo' (padrão), outra situação (egresso, transferido…) ou None para todas."""
+        sql = (f"SELECT {', '.join(_CAMPOS_ALUNO)}, s.nome AS serie_nome "
+               'FROM alunos a LEFT JOIN series s ON a.serie_id = s.id')
+        condicoes, params = [], []
+        if serie_id is not None:
+            condicoes.append('a.serie_id = ?')
+            params.append(serie_id)
+        elif series_ids is not None:
+            if not series_ids:
+                return []
+            condicoes.append('a.serie_id IN ({})'.format(','.join('?' * len(series_ids))))
+            params.extend(series_ids)
+        if situacao:
+            condicoes.append('a.situacao = ?')
+            params.append(situacao)
+        if condicoes:
+            sql += ' WHERE ' + ' AND '.join(condicoes)
+        return self.consultar(sql + ' ORDER BY a.nome', tuple(params))
 
-        finally:
-            conn.close()
+    def obter_aluno_por_id(self, aluno_id: int) -> Optional[Dict]:
+        return self.um(
+            f"SELECT {', '.join(_CAMPOS_ALUNO)}, s.nome AS serie_nome "
+            'FROM alunos a LEFT JOIN series s ON a.serie_id = s.id WHERE a.id = ?', (aluno_id,))
 
-    # ===== OPERAÇÕES COM FREQUÊNCIA =====
+    # ===== FREQUÊNCIA =====
 
-    def registrar_frequencia(self, aluno_id: int, data: str, presente: bool, 
-                           observacao: str = '') -> Optional[int]:
-        """Registra ou atualiza a frequência de um aluno"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        try:
-            if self.usar_postgresql:
-                cursor.execute('SELECT id FROM frequencia WHERE aluno_id = %s AND data = %s',
-                             (aluno_id, data))
-            else:
-                cursor.execute('SELECT id FROM frequencia WHERE aluno_id = ? AND data = ?',
-                             (aluno_id, data))
-
-            resultado = cursor.fetchone()
-
-            if resultado:
-                if self.usar_postgresql:
-                    cursor.execute('''UPDATE frequencia SET presente = %s, observacao = %s
-                        WHERE aluno_id = %s AND data = %s''',
-                        (presente, observacao, aluno_id, data))
-                else:
-                    cursor.execute('''UPDATE frequencia SET presente = ?, observacao = ?
-                        WHERE aluno_id = ? AND data = ?''',
-                        (presente, observacao, aluno_id, data))
-                conn.commit()
-                print(f"✓ Frequência atualizada para aluno ID {aluno_id} em {data}")
-                return resultado[0] if isinstance(resultado, tuple) else resultado['id']
-            else:
-                if self.usar_postgresql:
-                    cursor.execute('''INSERT INTO frequencia (aluno_id, data, presente, observacao)
-                        VALUES (%s, %s, %s, %s) RETURNING id''',
-                        (aluno_id, data, presente, observacao))
-                    freq_id = cursor.fetchone()[0]
-                else:
-                    cursor.execute('''INSERT INTO frequencia (aluno_id, data, presente, observacao)
-                        VALUES (?, ?, ?, ?)''',
-                        (aluno_id, data, presente, observacao))
-                    freq_id = cursor.lastrowid
-
-                conn.commit()
-                print(f"✓ Frequência registrada para aluno ID {aluno_id} em {data}")
-                return freq_id
-
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao registrar frequência: {e}")
-            return None
-        finally:
-            conn.close()
+    def registrar_frequencia(self, aluno_id: int, data: str, presente: bool,
+                             observacao: str = '') -> int:
+        with self.transacao() as t:
+            existente = t.um('SELECT id FROM frequencia WHERE aluno_id = ? AND data = ?', (aluno_id, data))
+            if existente:
+                t.executar('UPDATE frequencia SET presente = ?, observacao = ? WHERE id = ?',
+                           (bool(presente), observacao, existente['id']))
+                return existente['id']
+            return t.inserir('INSERT INTO frequencia (aluno_id, data, presente, observacao) '
+                             'VALUES (?, ?, ?, ?)', (aluno_id, data, bool(presente), observacao))
 
     def obter_frequencia_aluno(self, aluno_id: int, data_inicio: Optional[str] = None,
-                              data_fim: Optional[str] = None) -> List[Dict]:
-        """Obtém o histórico de frequência de um aluno"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+                               data_fim: Optional[str] = None) -> List[Dict]:
+        if data_inicio and data_fim:
+            return self.consultar('SELECT * FROM frequencia WHERE aluno_id = ? AND data BETWEEN ? AND ? '
+                                  'ORDER BY data DESC', (aluno_id, data_inicio, data_fim))
+        return self.consultar('SELECT * FROM frequencia WHERE aluno_id = ? ORDER BY data DESC', (aluno_id,))
 
-        try:
-            if data_inicio and data_fim:
-                if self.usar_postgresql:
-                    cursor.execute('''SELECT * FROM frequencia 
-                        WHERE aluno_id = %s AND data BETWEEN %s AND %s
-                        ORDER BY data DESC''', (aluno_id, data_inicio, data_fim))
-                else:
-                    cursor.execute('''SELECT * FROM frequencia 
-                        WHERE aluno_id = ? AND data BETWEEN ? AND ?
-                        ORDER BY data DESC''', (aluno_id, data_inicio, data_fim))
-            else:
-                if self.usar_postgresql:
-                    cursor.execute('SELECT * FROM frequencia WHERE aluno_id = %s ORDER BY data DESC', (aluno_id,))
-                else:
-                    cursor.execute('SELECT * FROM frequencia WHERE aluno_id = ? ORDER BY data DESC', (aluno_id,))
+    def listar_frequencia(self, serie_id: Optional[int] = None) -> List[Dict]:
+        """Com serie_id, traz as presenças dos alunos matriculados na turma dentro do ano letivo dela."""
+        if serie_id is None:
+            return self.consultar('SELECT * FROM frequencia ORDER BY data DESC')
+        turma = self.obter_serie_por_id(serie_id)
+        letivo = self.obter_ano_letivo(turma['ano_letivo_id']) if turma and turma['ano_letivo_id'] else None
+        if not letivo:
+            return self.consultar('SELECT f.* FROM frequencia f JOIN alunos a ON f.aluno_id = a.id '
+                                  'WHERE a.serie_id = ? ORDER BY f.data DESC', (serie_id,))
+        inicio, fim = self.intervalo_ano_letivo(letivo)
+        return self.consultar(
+            '''SELECT f.* FROM frequencia f JOIN matriculas m ON m.aluno_id = f.aluno_id AND m.serie_id = ?
+               WHERE f.data BETWEEN ? AND ? ORDER BY f.data DESC''', (serie_id, inicio, fim))
 
-            return [dict(row) for row in cursor.fetchall()]
+    # ===== NOTAS =====
 
-        finally:
-            conn.close()
+    @staticmethod
+    def calcular_media_bimestral(avm, avb, rec):
+        """MB = média de AVM e AVB; se < 6 e houver REC, usa a maior das duas com REC."""
+        if avm is None or avb is None:
+            return None, False
+        mb = (avm + avb) / 2
+        if mb < 6 and rec is not None:
+            return (max(avm, avb) + rec) / 2, True
+        return mb, False
 
-    # ===== OPERAÇÕES COM ATIVIDADES =====
+    def registrar_nota(self, aluno_id: int, professor_id: int, disciplina: str, nota: Optional[float],
+                       bimestre: int, observacao: str = '', avm: Optional[float] = None,
+                       avb: Optional[float] = None, rec: Optional[float] = None,
+                       ano_letivo_id: Optional[int] = None) -> int:
+        """Grava a nota no ano letivo da turma do aluno; se já houver lançamento do aluno na
+        disciplina/bimestre/ano, atualiza."""
+        mb, usou_rec = self.calcular_media_bimestral(avm, avb, rec)
+        if usou_rec:
+            observacao = f'{observacao} [REC ativada]'.strip()
+        if nota is None:
+            nota = mb
+        with self.transacao() as t:
+            if ano_letivo_id is None:
+                turma = t.um('SELECT s.ano_letivo_id FROM alunos a JOIN series s ON s.id = a.serie_id '
+                             'WHERE a.id = ?', (aluno_id,))
+                ano_letivo_id = turma['ano_letivo_id'] if turma else None
+            catalogo = t.um('SELECT id FROM disciplinas WHERE nome = ?', (disciplina,))
+            disciplina_id = catalogo['id'] if catalogo else None
+            existente = t.um('SELECT id FROM notas WHERE aluno_id = ? AND disciplina = ? AND bimestre = ? '
+                             'AND (ano_letivo_id = ? OR ano_letivo_id IS NULL) ORDER BY id DESC',
+                             (aluno_id, disciplina, bimestre, ano_letivo_id))
+            if existente:
+                t.executar('''UPDATE notas SET professor_id = ?, nota = ?, observacao = ?, avm = ?,
+                              avb = ?, rec = ?, mb = ?, ano_letivo_id = ?, disciplina_id = ? WHERE id = ?''',
+                           (professor_id, nota, observacao, avm, avb, rec, mb, ano_letivo_id,
+                            disciplina_id, existente['id']))
+                return existente['id']
+            return t.inserir(
+                '''INSERT INTO notas (aluno_id, professor_id, disciplina, nota, bimestre, observacao,
+                                      avm, avb, rec, mb, ano_letivo_id, disciplina_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (aluno_id, professor_id, disciplina, nota, bimestre, observacao, avm, avb, rec, mb,
+                 ano_letivo_id, disciplina_id))
 
-    def criar_atividade(self, serie_id: int, professor_id: int, titulo: str,
-                       descricao: str = '', data_criacao: Optional[str] = None,
-                       data_entrega: Optional[str] = None) -> Optional[int]:
-        """Cria uma nova atividade para uma turma"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+    def obter_notas_aluno(self, aluno_id: int, bimestre: Optional[int] = None,
+                          ano_letivo_id: Optional[int] = None) -> List[Dict]:
+        sql = ('SELECT n.*, p.nome AS professor_nome FROM notas n '
+               'LEFT JOIN professores p ON n.professor_id = p.id WHERE n.aluno_id = ?')
+        params: tuple = (aluno_id,)
+        if bimestre:
+            sql += ' AND n.bimestre = ?'
+            params += (bimestre,)
+        if ano_letivo_id:
+            sql += ' AND n.ano_letivo_id = ?'
+            params += (ano_letivo_id,)
+        return self.consultar(sql + ' ORDER BY n.bimestre, n.disciplina', params)
 
-        if not data_criacao:
-            data_criacao = datetime.now().strftime('%Y-%m-%d')
+    def listar_notas(self, serie_id: Optional[int] = None,
+                     disciplinas: Optional[List[str]] = None) -> List[Dict]:
+        """Com serie_id, traz só as notas do ano letivo da turma (não mistura anos anteriores)."""
+        sql = 'SELECT n.* FROM notas n JOIN alunos a ON n.aluno_id = a.id'
+        condicoes, params = [], []
+        if serie_id is not None:
+            sql += ' JOIN series s ON s.id = a.serie_id'
+            condicoes.append('a.serie_id = ?')
+            condicoes.append('(n.ano_letivo_id = s.ano_letivo_id OR n.ano_letivo_id IS NULL)')
+            params.append(serie_id)
+        if disciplinas is not None:
+            if not disciplinas:
+                return []
+            condicoes.append('n.disciplina IN ({})'.format(','.join('?' * len(disciplinas))))
+            params.extend(disciplinas)
+        if condicoes:
+            sql += ' WHERE ' + ' AND '.join(condicoes)
+        return self.consultar(sql + ' ORDER BY n.bimestre, n.disciplina, a.nome', tuple(params))
 
-        try:
-            if self.usar_postgresql:
-                cursor.execute('''INSERT INTO atividades 
-                    (serie_id, professor_id, titulo, descricao, data_criacao, data_entrega, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id''',
-                    (serie_id, professor_id, titulo, descricao, data_criacao, data_entrega, 'ativa'))
-                atividade_id = cursor.fetchone()[0]
-            else:
-                cursor.execute('''INSERT INTO atividades 
-                    (serie_id, professor_id, titulo, descricao, data_criacao, data_entrega, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                    (serie_id, professor_id, titulo, descricao, data_criacao, data_entrega, 'ativa'))
-                atividade_id = cursor.lastrowid
+    # ===== ATIVIDADES =====
 
-            conn.commit()
-            return atividade_id
+    def criar_atividade(self, serie_id: int, professor_id: int, titulo: str, descricao: str = '',
+                        data_criacao: Optional[str] = None, data_entrega: Optional[str] = None,
+                        hora_inicio: Optional[str] = None, hora_fim: Optional[str] = None,
+                        tipo: Optional[str] = None) -> int:
+        with self.transacao() as t:
+            return t.inserir(
+                '''INSERT INTO atividades (serie_id, professor_id, titulo, descricao, data_criacao,
+                                           data_entrega, status, hora_inicio, hora_fim, tipo)
+                   VALUES (?, ?, ?, ?, ?, ?, 'ativa', ?, ?, ?)''',
+                (serie_id, professor_id, titulo, descricao,
+                 _nulo(data_criacao) or datetime.now().strftime('%Y-%m-%d'), _nulo(data_entrega),
+                 _nulo(hora_inicio), _nulo(hora_fim), _nulo(tipo)))
 
-        except Exception as e:
-            conn.rollback()
-            print(f"❌ Erro ao criar atividade: {e}")
-            return None
-        finally:
-            conn.close()
+    def obter_atividade_por_id(self, atividade_id: int) -> Optional[Dict]:
+        return self.um('SELECT * FROM atividades WHERE id = ?', (atividade_id,))
 
     def obter_atividades_turma(self, serie_id: int) -> List[Dict]:
-        """Obtém todas as atividades de uma turma"""
-        conn = self.conexao()
-        cursor = conn.cursor()
+        return self.consultar(
+            '''SELECT a.*, p.nome AS professor_nome FROM atividades a
+               LEFT JOIN professores p ON a.professor_id = p.id
+               WHERE a.serie_id = ? AND a.status = 'ativa' ORDER BY a.data_criacao DESC''', (serie_id,))
 
+    def atualizar_atividade(self, atividade_id: int, titulo=None, descricao=None, data_criacao=None,
+                            data_entrega=None, status=None, hora_inicio=None, hora_fim=None,
+                            tipo=None) -> bool:
+        campos, valores = [], []
+        for coluna, valor in (('titulo', titulo), ('descricao', descricao), ('data_criacao', data_criacao),
+                              ('data_entrega', data_entrega), ('status', status),
+                              ('hora_inicio', hora_inicio), ('hora_fim', hora_fim), ('tipo', tipo)):
+            if valor is not None:
+                campos.append(f'{coluna} = ?')
+                valores.append(_nulo(valor) if coluna.startswith(('data_', 'hora_')) else valor)
+        if not campos:
+            return False
+        return self.executar(f"UPDATE atividades SET {', '.join(campos)} WHERE id = ?",
+                             tuple(valores) + (atividade_id,)) > 0
+
+    def excluir_atividade(self, atividade_id: int) -> bool:
+        return self.executar('DELETE FROM atividades WHERE id = ?', (atividade_id,)) > 0
+
+    # ===== ARQUIVO MORTO =====
+
+    def _ajustar_sequencia(self, t: _Transacao, tabela: str):
+        """No PostgreSQL, ids inseridos manualmente não avançam a sequência."""
+        if self.usar_postgresql:
+            t.executar(f"SELECT setval(pg_get_serial_sequence('{tabela}', 'id'), "
+                       f"COALESCE((SELECT MAX(id) FROM {tabela}), 1))")
+
+    def _inserir_morto(self, t: _Transacao, tabela: str, dados: Dict[str, Any], coluna_original: str):
+        """Insere no arquivo morto, aceitando o formato antigo (id = id original) e o
+        formato criado em versões intermediárias (id próprio + coluna <entidade>_id)."""
+        colunas = self._colunas(t, tabela)
+        if coluna_original in colunas:
+            dados = dict(dados)
+            dados[coluna_original] = dados.pop('id')
+        dados = {k: v for k, v in dados.items() if k in colunas}
+        t.executar(f"INSERT INTO {tabela} ({', '.join(dados)}) VALUES ({', '.join('?' * len(dados))})",
+                   tuple(dados.values()))
+
+    def _buscar_morto(self, t: _Transacao, tabela: str, coluna_original: str, registro_id: int):
+        coluna = coluna_original if coluna_original in self._colunas(t, tabela) else 'id'
+        registro = t.um(f'SELECT * FROM {tabela} WHERE {coluna} = ?', (registro_id,))
+        if registro:
+            registro['id'] = registro_id
+        return registro, coluna
+
+    def excluir_professor(self, professor_id: int, motivo: str = '') -> bool:
         try:
-            if self.usar_postgresql:
-                cursor.execute('''SELECT a.*, p.nome as professor_nome
-                    FROM atividades a JOIN professores p ON a.professor_id = p.id
-                    WHERE a.serie_id = %s AND a.status = 'ativa'
-                    ORDER BY a.data_criacao DESC''', (serie_id,))
-            else:
-                cursor.execute('''SELECT a.*, p.nome as professor_nome
-                    FROM atividades a JOIN professores p ON a.professor_id = p.id
-                    WHERE a.serie_id = ? AND a.status = 'ativa'
-                    ORDER BY a.data_criacao DESC''', (serie_id,))
+            with self.transacao() as t:
+                prof = t.um('SELECT * FROM professores WHERE id = ?', (professor_id,))
+                if not prof:
+                    return False
+                dados = {k: prof[k] for k in ('id', 'nome', 'email', 'senha', 'cpf', 'data_nascimento',
+                                              'celular', 'endereco', 'foto', 'data_cadastro')}
+                dados['motivo_exclusao'] = motivo
+                self._inserir_morto(t, 'professores_mortos', dados, 'professor_id')
+                for tabela in ('professor_disciplina_serie', 'professor_disciplina', 'professor_serie'):
+                    t.executar(f'DELETE FROM {tabela} WHERE professor_id = ?', (professor_id,))
+                t.executar('DELETE FROM professores WHERE id = ?', (professor_id,))
+                return True
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('O professor possui notas ou atividades registradas e não pode ser excluído')
 
-            return [dict(row) for row in cursor.fetchall()]
+    def excluir_aluno(self, aluno_id: int, motivo: str = '') -> bool:
+        with self.transacao() as t:
+            aluno = t.um('SELECT * FROM alunos WHERE id = ?', (aluno_id,))
+            if not aluno:
+                return False
+            dados = {k: aluno[k] for k in ('id', 'nome', 'email', 'matricula', 'cpf', 'cpf_responsavel',
+                                           'endereco', 'senha', 'serie_id', 'data_nascimento',
+                                           'responsavel', 'telefone', 'foto', 'situacao', 'data_cadastro')}
+            dados['motivo_exclusao'] = motivo
+            self._inserir_morto(t, 'alunos_mortos', dados, 'aluno_id')
+            t.executar("UPDATE matriculas SET status = 'arquivado' WHERE aluno_id = ? AND status = 'cursando'",
+                       (aluno_id,))
+            for freq in t.consultar('SELECT * FROM frequencia WHERE aluno_id = ?', (aluno_id,)):
+                self._inserir_morto(t, 'frequencia_morta', freq, 'frequencia_id')
+            for nota in t.consultar('SELECT * FROM notas WHERE aluno_id = ?', (aluno_id,)):
+                self._inserir_morto(t, 'notas_mortas', nota, 'nota_id')
+            t.executar('DELETE FROM frequencia WHERE aluno_id = ?', (aluno_id,))
+            t.executar('DELETE FROM notas WHERE aluno_id = ?', (aluno_id,))
+            t.executar('DELETE FROM alunos WHERE id = ?', (aluno_id,))
+            return True
 
-        finally:
-            conn.close()
+    def restaurar_professor(self, professor_id: int) -> bool:
+        try:
+            with self.transacao() as t:
+                prof, coluna = self._buscar_morto(t, 'professores_mortos', 'professor_id', professor_id)
+                if not prof:
+                    return False
+                if not prof.get('senha'):
+                    raise ErroNegocio('Registro antigo sem senha: cadastre o professor novamente')
+                t.executar(
+                    '''INSERT INTO professores (id, nome, email, senha, cpf, data_nascimento, celular,
+                                                endereco, foto, data_cadastro)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (professor_id, prof['nome'], prof['email'], prof['senha'], prof['cpf'],
+                     prof['data_nascimento'], prof['celular'], prof['endereco'], prof['foto'],
+                     prof['data_cadastro']))
+                t.executar(f'DELETE FROM professores_mortos WHERE {coluna} = ?', (professor_id,))
+                self._ajustar_sequencia(t, 'professores')
+                return True
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Não foi possível restaurar: email ou ID já em uso')
 
-    # ===== UTILIDADES =====
+    def restaurar_aluno(self, aluno_id: int) -> bool:
+        try:
+            with self.transacao() as t:
+                aluno, coluna = self._buscar_morto(t, 'alunos_mortos', 'aluno_id', aluno_id)
+                if not aluno:
+                    return False
+                if not t.um('SELECT id FROM series WHERE id = ?', (aluno['serie_id'],)):
+                    raise ErroNegocio('A série do aluno não existe mais: recrie a série antes de restaurar')
+                t.executar(
+                    '''INSERT INTO alunos (id, nome, email, matricula, cpf, cpf_responsavel, endereco, senha,
+                                           serie_id, data_nascimento, responsavel, telefone, foto,
+                                           situacao, data_cadastro)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (aluno_id, aluno['nome'], aluno['email'], aluno['matricula'], aluno['cpf'],
+                     aluno['cpf_responsavel'], aluno['endereco'], aluno['senha'], aluno['serie_id'],
+                     aluno['data_nascimento'], aluno['responsavel'], aluno['telefone'], aluno['foto'],
+                     aluno.get('situacao') or 'ativo', aluno['data_cadastro']))
+                self._ajustar_sequencia(t, 'alunos')
+                t.executar("UPDATE matriculas SET status = 'cursando' WHERE aluno_id = ? AND status = 'arquivado'",
+                           (aluno_id,))
+                for freq in t.consultar('SELECT * FROM frequencia_morta WHERE aluno_id = ?', (aluno_id,)):
+                    t.executar('INSERT INTO frequencia (aluno_id, data, presente, observacao, data_registro) '
+                               'VALUES (?, ?, ?, ?, ?)',
+                               (aluno_id, freq['data'], freq['presente'], freq['observacao'],
+                                freq['data_registro']))
+                for n in t.consultar('SELECT * FROM notas_mortas WHERE aluno_id = ?', (aluno_id,)):
+                    t.executar(
+                        '''INSERT INTO notas (aluno_id, professor_id, disciplina, nota, bimestre,
+                                              data_registro, observacao, avm, avb, rec, mb,
+                                              ano_letivo_id, disciplina_id)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                        (aluno_id, n['professor_id'], n['disciplina'], n['nota'], n['bimestre'],
+                         n['data_registro'], n['observacao'], n.get('avm'), n.get('avb'),
+                         n.get('rec'), n.get('mb'), n.get('ano_letivo_id'), n.get('disciplina_id')))
+                t.executar('DELETE FROM frequencia_morta WHERE aluno_id = ?', (aluno_id,))
+                t.executar('DELETE FROM notas_mortas WHERE aluno_id = ?', (aluno_id,))
+                t.executar(f'DELETE FROM alunos_mortos WHERE {coluna} = ?', (aluno_id,))
+                return True
+        except ERROS_INTEGRIDADE:
+            raise ErroNegocio('Não foi possível restaurar: CPF, matrícula ou ID já em uso')
+
+    def listar_arquivo_morto(self) -> Dict[str, List[Dict]]:
+        resultado = {}
+        with self.transacao() as t:
+            for chave, tabela, coluna in (('professores', 'professores_mortos', 'professor_id'),
+                                          ('alunos', 'alunos_mortos', 'aluno_id')):
+                tem_original = coluna in self._colunas(t, tabela)
+                registros = t.consultar(f'SELECT * FROM {tabela} ORDER BY data_exclusao DESC')
+                for r in registros:
+                    r.pop('senha', None)
+                    if tem_original:
+                        r['id'] = r[coluna]
+                resultado[chave] = registros
+        return resultado
+
+    # ===== ESTATÍSTICAS =====
 
     def obter_estatisticas(self) -> Dict[str, int]:
-        """Obtém estatísticas gerais do banco de dados"""
-        conn = self.conexao()
-        cursor = conn.cursor()
-
-        stats = {}
-
-        try:
-            cursor.execute('SELECT COUNT(*) as total FROM professores')
-            stats['total_professores'] = cursor.fetchone()['total'] if self.usar_postgresql else cursor.fetchone()[0]
-
-            cursor.execute('SELECT COUNT(*) as total FROM series')
-            stats['total_series'] = cursor.fetchone()['total'] if self.usar_postgresql else cursor.fetchone()[0]
-
-            cursor.execute('SELECT COUNT(*) as total FROM alunos')
-            stats['total_alunos'] = cursor.fetchone()['total'] if self.usar_postgresql else cursor.fetchone()[0]
-
-            cursor.execute('SELECT COUNT(*) as total FROM disciplinas')
-            stats['total_disciplinas'] = cursor.fetchone()['total'] if self.usar_postgresql else cursor.fetchone()[0]
-
-            return stats
-
-        except Exception as e:
-            print(f"❌ Erro ao obter estatísticas: {e}")
-            return {'total_professores': 0, 'total_series': 0, 'total_alunos': 0, 'total_disciplinas': 0}
-        finally:
-            conn.close()
+        with self.transacao() as t:
+            return {
+                f'total_{nome}': t.um(f'SELECT COUNT(*) AS total FROM {nome}')['total']
+                for nome in ('professores', 'series', 'alunos', 'disciplinas')
+            }
 
 
-# Função para inicializar o banco de dados
-def inicializar_banco():
-    """Inicializa o banco de dados"""
-    try:
-        db = BancoDados()
-        stats = db.obter_estatisticas()
-        print(f"\n📊 Estatísticas do banco de dados:")
-        print(f"   Professores: {stats['total_professores']}")
-        print(f"   Séries: {stats['total_series']}")
-        print(f"   Alunos: {stats['total_alunos']}")
-        print(f"   Disciplinas: {stats['total_disciplinas']}\n")
-        return db
-    except Exception as e:
-        print(f"❌ Erro ao inicializar banco de dados: {e}")
-        raise
+def validar_senha(senha: str, minimo: int) -> Optional[str]:
+    """Retorna a mensagem de erro, ou None se a senha é aceitável."""
+    if not senha or len(senha) < minimo:
+        return f'A senha deve ter pelo menos {minimo} caracteres'
+    return None
+
+
+def inicializar_banco() -> BancoDados:
+    db = BancoDados()
+    stats = db.obter_estatisticas()
+    print('Estatísticas do banco de dados:')
+    for chave, valor in stats.items():
+        print(f'   {chave}: {valor}')
+    return db
 
 
 if __name__ == '__main__':

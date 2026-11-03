@@ -37,6 +37,8 @@
                     <select id="usuario" name="usuario" required>
                         <option value="">Selecione o tipo de usuário</option>
                         <option value="administrador">Administrador</option>
+                        <option value="secretaria">Secretaria</option>
+                        <option value="coordenador">Coordenação</option>
                         <option value="professor">Professor</option>
                         <option value="aluno">Aluno</option>
                     </select>
@@ -178,7 +180,7 @@
                     window.location.href = 'aluno-dashboard.html';
                 } else if (userData.tipo === 'professor') {
                     window.location.href = 'diario.html' + (userData.serieId ? '?turma=' + userData.serieId : '');
-                } else if (userData.tipo === 'administrador' || userData.administrador === 'sim') {
+                } else if (['administrador', 'secretaria', 'coordenador'].includes(userData.tipo) || userData.administrador === 'sim') {
                     window.location.href = 'painel-admin.html';
                 }
             }
@@ -256,7 +258,7 @@
                     const userData = {
                         id: data.id,
                         nome: data.nome,
-                        tipo: usuario,
+                        tipo: data.tipo || usuario,
                         token: data.access_token
                     };
                     
@@ -282,7 +284,7 @@
                             window.location.href = 'diario.html';
                         }
                         
-                    } else if (usuario === 'administrador') {
+                    } else if (['administrador', 'secretaria', 'coordenador'].includes(userData.tipo)) {
                         userData.administrador = 'sim';
                         
                         localStorage.setItem('user_data', JSON.stringify(userData));

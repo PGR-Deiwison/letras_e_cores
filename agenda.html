@@ -30,7 +30,7 @@
             <h2>Agenda de Atividades</h2>
             <div class="agenda-info">
                 <span id="turmaAgenda">Turma: 1º Ano</span>
-                <button class="btn-novo" onclick="abrirFormularioAtividade()">+ Nova Atividade</button>
+                <button class="btn-novo" onclick="abrirFormularioAtividade(null)">+ Nova Atividade</button>
             </div>
         </div>
 
@@ -38,7 +38,7 @@
         <div class="calendario-container">
             <div class="calendario-nav">
                 <button onclick="mesAnterior()">←</button>
-                <h3 id="mesAnoAtual">Abril 2026</h3>
+                <h3 id="mesAnoAtual"></h3>
                 <button onclick="proximoMes()">→</button>
             </div>
             <table class="calendario">
@@ -62,37 +62,7 @@
         <!-- Atividades do Dia -->
         <div class="atividades-dia">
             <h3>Atividades de <span id="dataSelecionadaAgenda">Hoje</span></h3>
-            <div id="listaAtividades" class="lista-atividades">
-                <div class="atividade-item">
-                    <div class="atividade-header">
-                        <h4>Aula de Português - Leitura</h4>
-                        <span class="hora">08:00 - 09:00</span>
-                    </div>
-                    <p class="atividade-desc">Leitura e interpretação de texto. Atividade em dupla.</p>
-                    <button class="btn-editar" onclick="editarAtividade(this)">Editar</button>
-                    <button class="btn-deletar" onclick="deletarAtividade(this)">Deletar</button>
-                </div>
-
-                <div class="atividade-item">
-                    <div class="atividade-header">
-                        <h4>Atividade Prática - Matemática</h4>
-                        <span class="hora">09:30 - 10:30</span>
-                    </div>
-                    <p class="atividade-desc">Exercícios de adição e subtração com números até 50.</p>
-                    <button class="btn-editar" onclick="editarAtividade(this)">Editar</button>
-                    <button class="btn-deletar" onclick="deletarAtividade(this)">Deletar</button>
-                </div>
-
-                <div class="atividade-item">
-                    <div class="atividade-header">
-                        <h4>Educação Física - Jogos Recreativos</h4>
-                        <span class="hora">14:00 - 14:45</span>
-                    </div>
-                    <p class="atividade-desc">Jogos que desenvolvem coordenação motora e trabalho em equipe.</p>
-                    <button class="btn-editar" onclick="editarAtividade(this)">Editar</button>
-                    <button class="btn-deletar" onclick="deletarAtividade(this)">Deletar</button>
-                </div>
-            </div>
+            <div id="listaAtividades" class="lista-atividades"></div>
 
             <p id="mensagemVazia" class="mensagem-vazia" style="display: none;">Nenhuma atividade registrada para este dia.</p>
         </div>
@@ -100,10 +70,15 @@
         <!-- Formulário de Nova Atividade -->
         <div id="formularioAtividade" class="formulario-modal" style="display: none;">
             <div class="modal-content">
-                <h3>Nova Atividade</h3>
+                <h3 id="tituloFormulario">Nova Atividade</h3>
                 <span class="fechar" onclick="fecharFormularioAtividade()">&times;</span>
                 
                 <form id="formAtividade">
+                    <div class="form-group" id="campoProfessor" style="display:none;">
+                        <label for="professorAtividade">Professor respons?vel:</label>
+                        <select id="professorAtividade"></select>
+                    </div>
+
                     <div class="form-group">
                         <label for="nomeAtividade">Nome da Atividade:</label>
                         <input type="text" id="nomeAtividade" required placeholder="Ex: Aula de Português">
@@ -153,13 +128,28 @@
     </footer>
 
     <script>
-        const API_URL = 'http://localhost:5000/api';
+        const API_URL = window.location.origin + '/api';
         let serieAtual = null;
-        let serieName = null;
-        let dataAtualCalendario = new Date(2026, 3, 16); // 16 de Abril de 2026
-        let dataSelecionada = new Date(2026, 3, 16);
-        const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 
+        let usuario = {};
+        let atividades = [];
+        let atividadeEditando = null;
+        let dataAtualCalendario = new Date();
+        let dataSelecionada = new Date();
+        const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
                        'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+        const nomesAbreviados = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab'];
+        const rotuloTipo = { aula: 'Aula', atividade: 'Atividade prática', avaliacao: 'Avaliação', evento: 'Evento especial', outra: 'Outra' };
+
+        function escaparHtml(valor) {
+            const div = document.createElement('div');
+            div.textContent = valor == null ? '' : String(valor);
+            return div.innerHTML;
+        }
+
+        function iso(data) {
+            const p = n => String(n).padStart(2, '0');
+            return `${data.getFullYear()}-${p(data.getMonth() + 1)}-${p(data.getDate())}`;
+        }
 
         // Helper para fazer requisições com token JWT
         async function fetchComToken(url, options = {}) {
@@ -173,121 +163,117 @@
             return fetch(url, { ...options, headers });
         }
 
-        // Inicializar data atual no formulário
-        document.getElementById('dataAtividade').valueAsDate = new Date();
+        async function mensagemDoServidor(response, padrao) {
+            try { return (await response.json()).erro || padrao; } catch (e) { return padrao; }
+        }
 
         // Verificar autenticação e carregar turma
-        function inicializarAgenda() {
-            const userData = JSON.parse(localStorage.getItem('user_data') || '{}');
-            const token = userData.token || localStorage.getItem('access_token');
+        async function inicializarAgenda() {
+            usuario = JSON.parse(localStorage.getItem('user_data') || '{}');
+            const token = usuario.token || localStorage.getItem('access_token');
 
-            // Verificar se é professor (tem professorId no userData)
-            if (!token || !userData.professorId) {
-                alert('Acesso negado! Apenas professores podem acessar.');
+            if (!token || !['professor', 'coordenador', 'administrador'].includes(usuario.tipo)) {
+                alert('Acesso negado! Apenas professores e coordenação pedagógica podem acessar.');
                 window.location.href = 'login.html';
                 return;
             }
 
-            // Obter serie_id da URL ou localStorage
             const urlParams = new URLSearchParams(window.location.search);
-            serieAtual = urlParams.get('turma') || userData.serieId || localStorage.getItem('turmaAtual');
-            
+            serieAtual = urlParams.get('turma') || usuario.serieId || localStorage.getItem('turmaAtual');
             if (!serieAtual) {
                 alert('Nenhuma turma selecionada!');
+                window.location.href = usuario.tipo === 'professor' ? 'login.html' : 'painel-admin.html';
+                return;
+            }
+
+            const acesso = await fetchComToken(`${API_URL}/validar-acesso-turma`, {
+                method: 'POST', body: JSON.stringify({ serie_id: parseInt(serieAtual) })
+            });
+            if (acesso.status === 403) {
+                alert('Você não tem permissão para acessar esta turma!');
                 window.location.href = 'login.html';
                 return;
             }
 
-            // Validar se o professor pode acessar essa turma
-            const professorId = userData.professorId || sessionStorage.getItem('professorId');
-            validarAcessoProfessorTurma(professorId, serieAtual);
+            // Coordenação cadastra em nome de um professor da turma
+            document.getElementById('campoProfessor').style.display = usuario.tipo === 'professor' ? 'none' : 'block';
 
-            // Carregar nome da série
             carregarNomeSerie(serieAtual);
-            
-            // Renderizar calendário
+            carregarAvisoPrazo();
+            if (usuario.tipo !== 'professor') carregarProfessores();
+            await carregarAtividades();
+            selecionarData(dataSelecionada.getDate(), true);
+        }
+
+        async function carregarNomeSerie(serieId) {
+            try {
+                const response = await fetchComToken(`${API_URL}/series/${serieId}`);
+                const serie = await response.json();
+                document.getElementById('turmaAgenda').textContent = response.ok ? `Turma: ${serie.nome} (${serie.ano})` : `Turma: ID ${serieId}`;
+            } catch (error) {
+                document.getElementById('turmaAgenda').textContent = `Turma: ID ${serieId}`;
+            }
+        }
+
+        async function carregarProfessores() {
+            const response = await fetchComToken(`${API_URL}/series/${serieAtual}/professores`);
+            const professores = response.ok ? await response.json() : [];
+            document.getElementById('professorAtividade').innerHTML = professores.length
+                ? professores.map(p => `<option value="${p.id}">${escaparHtml(p.nome)}</option>`).join('')
+                : '<option value="">Nenhum professor vinculado à turma</option>';
+        }
+
+        async function carregarAvisoPrazo() {
+            const aviso = document.getElementById('avisoPrazo');
+            try {
+                const response = await fetchComToken(`${API_URL}/prazos?serie_id=${serieAtual}`);
+                if (!response.ok) return;
+                const dados = await response.json();
+                if (dados.sem_limite) {
+                    aviso.style.cssText = 'display:block; background:#eef6ff; border:1px solid #b6d4fe; color:#084298;';
+                    aviso.textContent = 'Você pode lançar e corrigir atividades a qualquer momento (sem limite de prazo).';
+                    return;
+                }
+                if (!dados.prazos.length) return;
+                const data = d => d ? d.split('-').reverse().join('/') : '';
+                const rotulo = { aberto: 'aberto até', reaberto: 'reaberto até', fechado: 'encerrado em', futuro: 'abre em' };
+                const atencao = dados.prazos.some(p => p.situacao === 'fechado');
+                aviso.style.cssText = atencao
+                    ? 'display:block; background:#fff3cd; border:1px solid #ffecb5; color:#664d03;'
+                    : 'display:block; background:#d1e7dd; border:1px solid #badbcc; color:#0f5132;';
+                aviso.innerHTML = '<strong>Prazos de lançamento:</strong> ' +
+                    dados.prazos.map(p => `${p.bimestre}º bim.: ${rotulo[p.situacao]} ${data(p.ate)}`).join(' · ') +
+                    (atencao ? '<br>Para lançar em bimestre encerrado, peça a reabertura à coordenação pedagógica.' : '');
+            } catch (e) { console.error('Erro ao carregar prazos:', e); }
+        }
+
+        async function carregarAtividades() {
+            const response = await fetchComToken(`${API_URL}/atividades?serie_id=${serieAtual}`);
+            atividades = response.ok ? await response.json() : [];
             renderizarCalendario();
         }
 
-        // Validar acesso do professor à turma
-        async function validarAcessoProfessorTurma(professorId, serieId) {
-            try {
-                const response = await fetchComToken(`${API_URL}/validar-acesso-turma`, {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        professor_id: parseInt(professorId),
-                        serie_id: parseInt(serieId)
-                    })
-                });
-                
-                const data = await response.json();
-                
-                if (!data.pode_acessar) {
-                    alert('Você não tem permissão para acessar esta turma!');
-                    window.location.href = 'login.html';
-                }
-            } catch (error) {
-                console.error('Erro ao validar acesso:', error);
-                // Continuar mesmo com erro, para não bloquear o app em caso de falha da API
-            }
-        }
-
-        // Carregar nome da série
-        async function carregarNomeSerie(serie_id) {
-            try {
-                const response = await fetchComToken(`${API_URL}/series`);
-                const series = await response.json();
-                const serie = series.find(s => s.id === parseInt(serie_id));
-                
-                if (serie) {
-                    serieName = serie.nome;
-                    document.getElementById('turmaAgenda').textContent = `Turma: ${serie.nome} (${serie.ano})`;
-                } else {
-                    document.getElementById('turmaAgenda').textContent = `Turma: ID ${serie_id}`;
-                }
-            } catch (error) {
-                console.error('Erro ao carregar nome da série:', error);
-                document.getElementById('turmaAgenda').textContent = `Turma: ID ${serie_id}`;
-            }
-        }
-
-        // Renderizar calendário
+        // Renderizar calendário (dias com atividade ficam destacados)
         function renderizarCalendario() {
             const ano = dataAtualCalendario.getFullYear();
             const mes = dataAtualCalendario.getMonth();
-            
             document.getElementById('mesAnoAtual').textContent = meses[mes] + ' ' + ano;
-            
-            // Primeiro dia do mês
-            const primeiroDia = new Date(ano, mes, 1);
-            const ultimoDia = new Date(ano, mes + 1, 0);
-            const diasMes = ultimoDia.getDate();
-            const primeiroWday = primeiroDia.getDay();
-            
+
+            const diasComAtividade = new Set(atividades.map(a => a.data_entrega).filter(Boolean));
+            const primeiroWday = new Date(ano, mes, 1).getDay();
+            const diasMes = new Date(ano, mes + 1, 0).getDate();
+
             let html = '<tr>';
-            
-            // Espaços em branco antes do primeiro dia
-            for (let i = 0; i < primeiroWday; i++) {
-                html += '<td class="vazia"></td>';
-            }
-            
-            // Dias do mês
+            for (let i = 0; i < primeiroWday; i++) html += '<td class="vazia"></td>';
             for (let dia = 1; dia <= diasMes; dia++) {
                 const diaData = new Date(ano, mes, dia);
                 const ehHoje = diaData.toDateString() === new Date().toDateString();
                 const ehSelecionada = diaData.toDateString() === dataSelecionada.toDateString();
-                
-                html += `<td class="dia ${ehHoje ? 'hoje' : ''} ${ehSelecionada ? 'selecionada' : ''}" onclick="selecionarData(${dia})">
-                    ${dia}
-                </td>`;
-                
-                if ((primeiroWday + dia) % 7 === 0 && dia < diasMes) {
-                    html += '</tr><tr>';
-                }
+                const marca = diasComAtividade.has(iso(diaData)) ? ' font-weight:bold; text-decoration: underline;' : '';
+                html += `<td class="dia ${ehHoje ? 'hoje' : ''} ${ehSelecionada ? 'selecionada' : ''}" style="${marca}" onclick="selecionarData(${dia})">${dia}</td>`;
+                if ((primeiroWday + dia) % 7 === 0 && dia < diasMes) html += '</tr><tr>';
             }
-            
-            html += '</tr>';
-            document.getElementById('diasCalendario').innerHTML = html;
+            document.getElementById('diasCalendario').innerHTML = html + '</tr>';
         }
 
         function mesAnterior() {
@@ -300,63 +286,99 @@
             renderizarCalendario();
         }
 
-        function selecionarData(dia) {
+        function selecionarData(dia, manterMes) {
             dataSelecionada = new Date(dataAtualCalendario.getFullYear(), dataAtualCalendario.getMonth(), dia);
-            const nomesAbreviados = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab'];
-            const diaSemana = nomesAbreviados[dataSelecionada.getDay()];
-            document.getElementById('dataSelecionadaAgenda').textContent = `${diaSemana}, ${dia} de ${meses[dataAtualCalendario.getMonth()]}`;
+            document.getElementById('dataSelecionadaAgenda').textContent =
+                `${nomesAbreviados[dataSelecionada.getDay()]}, ${dia} de ${meses[dataAtualCalendario.getMonth()]}`;
             renderizarCalendario();
+            renderizarAtividadesDoDia();
         }
 
-        function abrirFormularioAtividade() {
+        function renderizarAtividadesDoDia() {
+            const doDia = atividades.filter(a => a.data_entrega === iso(dataSelecionada));
+            document.getElementById('mensagemVazia').style.display = doDia.length ? 'none' : 'block';
+            document.getElementById('listaAtividades').innerHTML = doDia.map(a => `
+                <div class="atividade-item">
+                    <div class="atividade-header">
+                        <h4>${escaparHtml(a.titulo)}</h4>
+                        <span class="hora">${a.hora_inicio ? escaparHtml(a.hora_inicio + (a.hora_fim ? ' - ' + a.hora_fim : '')) : ''}</span>
+                    </div>
+                    <p class="atividade-desc">${escaparHtml(a.descricao || '')}</p>
+                    <p class="atividade-desc"><small>${escaparHtml(rotuloTipo[a.tipo] || '')}${a.tipo ? ' · ' : ''}Professor: ${escaparHtml(a.professor)}</small></p>
+                    <button class="btn-editar" onclick="editarAtividade(${a.id})">Editar</button>
+                    <button class="btn-deletar" onclick="deletarAtividade(${a.id})">Deletar</button>
+                </div>`).join('');
+        }
+
+        function abrirFormularioAtividade(atividade) {
+            atividadeEditando = atividade ? atividade.id : null;
+            document.getElementById('tituloFormulario').textContent = atividade ? 'Editar Atividade' : 'Nova Atividade';
+            document.getElementById('nomeAtividade').value = atividade ? atividade.titulo : '';
+            document.getElementById('dataAtividade').value = atividade ? atividade.data_entrega : iso(dataSelecionada);
+            document.getElementById('horaInicio').value = atividade ? (atividade.hora_inicio || '') : '';
+            document.getElementById('horaFim').value = atividade ? (atividade.hora_fim || '') : '';
+            document.getElementById('descricaoAtividade').value = atividade ? (atividade.descricao || '') : '';
+            document.getElementById('tipoAtividade').value = atividade && atividade.tipo ? atividade.tipo : 'aula';
+            if (atividade && usuario.tipo !== 'professor') document.getElementById('professorAtividade').value = atividade.professor_id;
             document.getElementById('formularioAtividade').style.display = 'block';
-            document.getElementById('dataAtividade').valueAsDate = dataSelecionada;
         }
 
         function fecharFormularioAtividade() {
             document.getElementById('formularioAtividade').style.display = 'none';
+            atividadeEditando = null;
         }
 
-        document.getElementById('formAtividade').addEventListener('submit', function(e) {
+        document.getElementById('formAtividade').addEventListener('submit', async function (e) {
             e.preventDefault();
-            
-            const nome = document.getElementById('nomeAtividade').value;
-            const inicio = document.getElementById('horaInicio').value;
-            const fim = document.getElementById('horaFim').value;
-            const desc = document.getElementById('descricaoAtividade').value;
-            
-            const novaAtividade = document.createElement('div');
-            novaAtividade.className = 'atividade-item';
-            novaAtividade.innerHTML = `
-                <div class="atividade-header">
-                    <h4>${nome}</h4>
-                    <span class="hora">${inicio} - ${fim}</span>
-                </div>
-                <p class="atividade-desc">${desc}</p>
-                <button class="btn-editar" onclick="editarAtividade(this)">Editar</button>
-                <button class="btn-deletar" onclick="deletarAtividade(this)">Deletar</button>
-            `;
-            
-            document.getElementById('listaAtividades').appendChild(novaAtividade);
-            alert('Atividade adicionada com sucesso!');
+            const corpo = {
+                titulo: document.getElementById('nomeAtividade').value.trim(),
+                data_entrega: document.getElementById('dataAtividade').value,
+                hora_inicio: document.getElementById('horaInicio').value,
+                hora_fim: document.getElementById('horaFim').value,
+                descricao: document.getElementById('descricaoAtividade').value,
+                tipo: document.getElementById('tipoAtividade').value
+            };
+            let response;
+            if (atividadeEditando) {
+                response = await fetchComToken(`${API_URL}/atividades/${atividadeEditando}`, { method: 'PUT', body: JSON.stringify(corpo) });
+            } else {
+                corpo.serie_id = parseInt(serieAtual);
+                if (usuario.tipo !== 'professor') corpo.professor_id = parseInt(document.getElementById('professorAtividade').value);
+                response = await fetchComToken(`${API_URL}/atividades`, { method: 'POST', body: JSON.stringify(corpo) });
+            }
+            if (!response.ok) {
+                alert('❌ ' + await mensagemDoServidor(response, 'Não foi possível salvar a atividade.'));
+                return;
+            }
+            alert('✅ Atividade salva com sucesso!');
             fecharFormularioAtividade();
             this.reset();
+            await carregarAtividades();
+            renderizarAtividadesDoDia();
         });
 
-        function editarAtividade(btn) {
-            alert('Função de edição será implementada!');
+        function editarAtividade(id) {
+            const atividade = atividades.find(a => a.id === id);
+            if (atividade) abrirFormularioAtividade(atividade);
         }
 
-        function deletarAtividade(btn) {
-            if (confirm('Tem certeza que deseja deletar esta atividade?')) {
-                btn.parentElement.remove();
+        async function deletarAtividade(id) {
+            if (!confirm('Tem certeza que deseja deletar esta atividade?')) return;
+            const response = await fetchComToken(`${API_URL}/atividades/${id}`, { method: 'DELETE' });
+            if (!response.ok) {
+                alert('❌ ' + await mensagemDoServidor(response, 'Não foi possível excluir a atividade.'));
+                return;
             }
+            await carregarAtividades();
+            renderizarAtividadesDoDia();
         }
 
         function logout() {
-            localStorage.clear();
-            sessionStorage.clear();
-            window.location.href = 'login.html';
+            fetchComToken(`${API_URL}/logout`, { method: 'POST' }).catch(() => {}).finally(() => {
+                localStorage.clear();
+                sessionStorage.clear();
+                window.location.href = 'login.html';
+            });
         }
 
         // Inicializar

@@ -13,33 +13,65 @@ load_dotenv()
 DATABASE_NAME = os.getenv('DATABASE_NAME', 'escola.db')
 DATABASE_PATH = os.path.join(os.path.dirname(__file__), DATABASE_NAME)
 
+# ===== AMBIENTE =====
+PRODUCTION = (os.getenv('FLASK_ENV', 'development').lower() == 'production'
+              or os.getenv('PRODUCTION', 'False').lower() == 'true')
+
 # ===== CONFIGURAÇÕES DO FLASK =====
-DEBUG = os.getenv('FLASK_DEBUG', 'False') == 'True'
+DEBUG = os.getenv('FLASK_DEBUG', 'False') == 'True' and not PRODUCTION
 HOST = os.getenv('HOST', '0.0.0.0')
 PORT = int(os.getenv('PORT', 5000))
 
 # ===== CONFIGURAÇÕES DE SEGURANÇA =====
-SECRET_KEY = os.getenv('SECRET_KEY', 'CHANGE_THIS_IN_PRODUCTION_KEY_2026')
+_SECRET_PADRAO = 'CHANGE_THIS_IN_PRODUCTION_KEY_2026'
+_JWT_PADRAO = 'CHANGE_THIS_JWT_KEY_IN_PRODUCTION_2026'
+_ADMIN_SENHA_PADRAO = 'Admin2026'
+
+SECRET_KEY = os.getenv('SECRET_KEY', _SECRET_PADRAO)
 
 # Criptografia de senhas
-PASSWORD_ALGORITHM = 'bcrypt'  # ✅ Mudado para bcrypt (seguro)
+PASSWORD_ALGORITHM = 'bcrypt'
 
 # CORS - Restrito a domínios específicos
 CORS_ENABLED = True
-CORS_ORIGINS = os.getenv('CORS_ORIGINS', 'http://localhost:5000').split(',')
+CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', 'http://localhost:5000').split(',') if o.strip()]
 CORS_ALLOW_CREDENTIALS = os.getenv('CORS_ALLOW_CREDENTIALS', 'true').lower() == 'true'
 
 # ===== CONFIGURAÇÕES DE SESSÃO (JWT) =====
-JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', 'CHANGE_THIS_JWT_KEY_IN_PRODUCTION_2026')
-JWT_ACCESS_TOKEN_EXPIRES = int(os.getenv('JWT_ACCESS_TOKEN_EXPIRES', 86400))  # 24 horas
-SESSION_TIMEOUT = timedelta(hours=24)
-SESSION_COOKIE_SECURE = os.getenv('FLASK_ENV', 'development') == 'production'  # True apenas em HTTPS
+JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', _JWT_PADRAO)
+JWT_ACCESS_TOKEN_EXPIRES = int(os.getenv('JWT_ACCESS_TOKEN_EXPIRES', 28800))  # 8 horas
+SESSION_TIMEOUT = timedelta(seconds=JWT_ACCESS_TOKEN_EXPIRES)
+SESSION_COOKIE_SECURE = PRODUCTION  # True apenas em HTTPS
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 
+# ===== PROTEÇÃO CONTRA FORÇA BRUTA =====
+LOGIN_MAX_FALHAS = int(os.getenv('LOGIN_MAX_FALHAS', 5))
+LOGIN_BLOQUEIO_MINUTOS = int(os.getenv('LOGIN_BLOQUEIO_MINUTOS', 15))
+
 # ===== CONFIGURAÇÕES DE ADMINISTRADOR =====
+# Usadas apenas para criar o primeiro administrador; depois disso a senha fica no banco (hash)
 ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'admin@escola.com')
-ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', 'Admin2026')
+ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', _ADMIN_SENHA_PADRAO)
+
+# ===== UPLOADS =====
+FOTOS_DIR = os.getenv('FOTOS_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fotos_alunos'))
+FOTO_MAX_BYTES = 2 * 1024 * 1024
+
+
+def validar_configuracao_producao():
+    """Impede subir em produção com chaves ou senha de administrador padrão."""
+    problemas = []
+    if SECRET_KEY == _SECRET_PADRAO or len(SECRET_KEY) < 32:
+        problemas.append('SECRET_KEY (mínimo 32 caracteres, diferente do padrão)')
+    if JWT_SECRET_KEY == _JWT_PADRAO or len(JWT_SECRET_KEY) < 32:
+        problemas.append('JWT_SECRET_KEY (mínimo 32 caracteres, diferente do padrão)')
+    if ADMIN_PASSWORD == _ADMIN_SENHA_PADRAO or len(ADMIN_PASSWORD) < 8:
+        problemas.append('ADMIN_PASSWORD (mínimo 8 caracteres, diferente do padrão)')
+    if CORS_ORIGINS == ['http://localhost:5000']:
+        problemas.append('CORS_ORIGINS (domínio do site em produção)')
+    if problemas:
+        raise RuntimeError('Configuração insegura para produção. Defina: ' + '; '.join(problemas))
 
 # ===== CONFIGURAÇÕES DE LOGGING =====
 LOG_LEVEL = 'INFO'
@@ -47,7 +79,8 @@ LOG_FORMAT = '[%(asctime)s] %(levelname)s: %(message)s'
 LOG_FILE = 'app.log'
 
 # ===== CONFIGURAÇÕES DE VALIDAÇÃO =====
-SENHA_MIN_LENGTH = 6
+SENHA_MIN_LENGTH = 8  # professores e usuários administrativos
+SENHA_MIN_LENGTH_ALUNO = 6
 EMAIL_REGEX = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
 
 # ===== CONFIGURAÇÕES DE NEGÓCIO =====
@@ -55,6 +88,11 @@ BIMESTRES = [1, 2, 3, 4]
 NOTA_MINIMA = 0
 NOTA_MAXIMA = 10
 FREQUENCIA_MINIMA_APROVACAO = 75  # Percentual
+MEDIA_APROVACAO = float(os.getenv('MEDIA_APROVACAO', 6))
+
+# ===== DADOS DA ESCOLA (usados nos históricos e documentos) =====
+ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Letras e Cores')
+ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', '')
 
 # ===== CONFIGURAÇÕES DE API =====
 JSON_SORT_KEYS = False
@@ -65,15 +103,6 @@ API_TIMEOUT = 30  # segundos
 DATABASE_CONNECTION_TIMEOUT = 5.0
 CACHE_ENABLED = False
 CACHE_TIMEOUT = 300  # segundos
-
-# ===== MODO PRODUÇÃO =====
-PRODUCTION = False  # Mude para True ao fazer deploy
-
-if PRODUCTION:
-    DEBUG = False
-    SESSION_COOKIE_SECURE = True
-    CORS_ORIGINS = ['https://seu-dominio.com']  # Configure seu domínio
-    # Outras configurações de produção
 
 # ===== IMPRESSÃO DE CONFIGURAÇÕES =====
 if __name__ == '__main__':

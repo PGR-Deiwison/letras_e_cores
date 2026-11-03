@@ -88,19 +88,22 @@ O servidor estará disponível em: `http://localhost:5000`
 ```
 POST /api/login
 ```
-**Body:**
+**Body:** (`tipo_usuario`: `administrador`, `secretaria`, `coordenador`, `professor` ou `aluno`; aluno entra com `matricula`)
 ```json
 {
+  "tipo_usuario": "professor",
   "email": "professor@email.com",
   "senha": "senha123"
 }
 ```
-**Resposta:**
+**Resposta:** (inclui `access_token`, que deve ir no cabeçalho `Authorization: Bearer <token>`)
 ```json
 {
   "sucesso": true,
   "id": 1,
-  "nome": "João Silva"
+  "nome": "João Silva",
+  "tipo": "professor",
+  "access_token": "..."
 }
 ```
 
@@ -283,10 +286,56 @@ print(f"Total de alunos: {stats['total_alunos']}")
 
 ## 🔐 Segurança
 
-- Senhas de professores são criptografadas com SHA256
+- Senhas criptografadas com bcrypt; nenhuma resposta da API devolve hashes
 - Queries parametrizadas para prevenção de SQL injection
-- Índices para melhor performance
-- Constraints de integridade referencial
+- Autenticação JWT com revogação no logout e bloqueio temporário após falhas de login (`LOGIN_MAX_FALHAS` / `LOGIN_BLOQUEIO_MINUTOS`)
+- Autorização por perfil em todas as rotas (veja abaixo) e trilha de auditoria (`GET /api/auditoria`, somente administrador)
+- Em produção (`FLASK_ENV=production`) o sistema **não inicia** sem `SECRET_KEY`, `JWT_SECRET_KEY` e `ADMIN_PASSWORD` fortes (e `CORS_ORIGINS` configurado)
+
+## 👥 Perfis e permissões
+
+| Perfil | O que pode fazer |
+|---|---|
+| **Administrador** | Tudo, incluindo cadastro de usuários administrativos e consulta da auditoria |
+| **Secretaria** | Cadastrar/editar/excluir alunos e professores, turmas, disciplinas, arquivo morto, documentos; consulta de notas e frequência |
+| **Coordenação** | Parte pedagógica: lançar/corrigir notas, frequência e atividades de qualquer turma; consulta de cadastros |
+| **Professor** | Somente suas turmas e disciplinas: frequência, notas e atividades |
+| **Aluno** | Somente os próprios dados (notas, frequência, atividades) |
+
+O primeiro administrador é criado a partir de `ADMIN_EMAIL`/`ADMIN_PASSWORD` quando ainda não existe nenhum;
+depois disso a senha fica no banco (hash) e a variável deixa de ter efeito. Novos usuários são criados na aba **Usuários** do painel.
+
+## 🎓 Ano letivo, rematrícula e histórico
+
+Conceitos: **Nível** (Jardim 1 … 5º Ano, com ordem de progressão; a escola pode cadastrar 6º Ano etc.),
+**Ano letivo** (planejado → ativo → encerrado), **Turma** (um nível dentro de um ano letivo, com turno, sala e vagas)
+e **Matrícula** (aluno × ano letivo × turma, guarda o resultado do ano).
+
+Fluxo anual (aba **Ano Letivo** e **Rematrícula** do painel):
+
+1. Criar o próximo ano letivo e **copiar as turmas** (e os professores) do ano anterior.
+2. **Encerrar o ano atual**: calcula média por disciplina (média das 4 notas bimestrais) e frequência, define
+   *aprovado/reprovado* e grava o histórico do ano. Se houver notas faltando, o sistema lista as pendências; a coordenação
+   pode registrar a **decisão do conselho de classe**. Regras: média mínima `MEDIA_APROVACAO` (6) em cada disciplina e
+   frequência mínima de 75%. Níveis com *promoção automática* (Educação Infantil) sempre aprovam.
+3. **Rematrícula**: a prévia mostra a turma de destino de cada aluno; ao confirmar, o aprovado já passa para a turma do
+   próximo nível e o reprovado repete o nível. Quem conclui o último nível vira *egresso* (o histórico continua consultável).
+4. Ativar o novo ano letivo. Notas e faltas de anos encerrados ficam bloqueadas (só o administrador altera).
+
+**Histórico retroativo**: na aba **Ficha do Aluno** a secretaria/coordenação registra anos já cursados (na própria escola ou em
+outra) com notas por bimestre, frequência e resultado. O histórico completo do aluno (`GET /api/alunos/<id>/historico`) junta
+anos retroativos, anos fechados pelo sistema e o ano em andamento; `GET /api/alunos/<id>/boletim?ano=AAAA` devolve o boletim de um ano.
+
+**Responsáveis** têm cadastro próprio (vários por aluno; principal e financeiro). **Migrações**: a estrutura é atualizada
+automaticamente na inicialização (tabela `schema_migrations`), inclusive convertendo os dados de bancos antigos.
+
+Variáveis opcionais: `MEDIA_APROVACAO`, `ESCOLA_NOME`, `ESCOLA_CIDADE_UF` (aparecem nos históricos).
+
+## 🧪 Testes
+
+```bash
+python -m unittest tests.test_api tests.test_academico
+```
 
 ## 📊 Características
 

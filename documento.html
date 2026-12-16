@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Documento - Letras & Cores</title>
+    <link rel="icon" type="image/png" href="imagens/logo.png">
+    <link rel="stylesheet" href="documentos.css">
+</head>
+<body class="pagina-documento">
+    <div class="doc-barra">
+        <span class="doc-barra-titulo" id="doc-barra-titulo">Documento</span>
+        <select id="doc-ano" aria-label="Ano letivo" hidden></select>
+        <button type="button" class="doc-btn-imprimir" id="doc-imprimir">🖨️ Imprimir / PDF</button>
+        <a href="#" class="doc-btn-voltar" id="doc-voltar">← Voltar</a>
+    </div>
+
+    <main class="doc-folha" id="doc-folha">
+        <p class="doc-mensagem">Carregando…</p>
+    </main>
+
+    <script src="documentos.js"></script>
+    <script>Documentos.iniciarPagina();</script>
+</body>
+</html>

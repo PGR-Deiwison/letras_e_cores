@@ -1579,8 +1579,37 @@ def historico_do_aluno(aluno_id):
     aluno = aluno_ou_404(aluno_id)
     if not pode_acessar_aluno(g.usuario, aluno):
         return erro('Acesso negado', 403)
-    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME,
+    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'dados_escola': config.dados_escola(),
+                    'responsaveis': db.listar_responsaveis_aluno(aluno_id),
                     'anos': db.historico_completo(aluno_id)}), 200
+
+
+@app.route('/api/escola', methods=['GET'])
+@requer_papel(*TODOS)
+def dados_da_escola():
+    return jsonify(config.dados_escola()), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/ficha', methods=['GET'])
+@requer_papel(*STAFF, 'professor', 'aluno')
+def ficha_do_aluno(aluno_id):
+    """Ficha individual, preenchida automaticamente com as notas e faltas lançadas pelos professores."""
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    ano = request.args.get('ano', type=int)
+    ficha = db.ficha_individual(aluno_id, ano)
+    responsaveis = db.listar_responsaveis_aluno(aluno_id)
+    dados_aluno = {k: aluno.get(k) for k in ('id', 'nome', 'matricula', 'data_nascimento', 'foto', 'situacao',
+                                             'serie_nome')}
+    if g.usuario['tipo'] in STAFF:
+        dados_aluno.update({k: aluno.get(k) for k in ('cpf', 'endereco', 'telefone')})
+    dados_aluno['responsaveis'] = [{'nome': r['nome'], 'parentesco': r['parentesco'], 'telefone': r['telefone'],
+                                    'principal': bool(r['principal'])} for r in responsaveis]
+    if not dados_aluno['responsaveis'] and aluno.get('responsavel'):
+        dados_aluno['responsaveis'] = [{'nome': aluno['responsavel'], 'parentesco': None,
+                                        'telefone': aluno.get('telefone'), 'principal': True}]
+    return jsonify({'escola': config.dados_escola(), 'aluno': dados_aluno, 'ficha': ficha}), 200
 
 
 @app.route('/api/alunos/<int:aluno_id>/boletim', methods=['GET'])
@@ -1594,7 +1623,8 @@ def boletim_do_aluno(aluno_id):
     boletim = next((a for a in anos if a['ano'] == ano), None) if ano else (anos[-1] if anos else None)
     if not boletim:
         return erro('Nenhum boletim encontrado para o ano informado', 404)
-    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'boletim': boletim}), 200
+    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'dados_escola': config.dados_escola(),
+                    'boletim': boletim}), 200
 
 
 @app.route('/api/alunos/<int:aluno_id>/historico', methods=['POST'])

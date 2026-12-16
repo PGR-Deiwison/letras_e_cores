@@ -305,66 +305,64 @@
             border-left: 4px solid #4299e1;
         }
         
-        .documento-template {
-            background: white;
-            border: 1px solid #ddd;
-            padding: 40px;
-            margin-top: 20px;
-            min-height: 400px;
-            page-break-inside: avoid;
-        }
-        
-        .documento-template h2 {
-            text-align: center;
-            color: var(--cor-primaria);
-            margin-bottom: 20px;
-        }
-        
-        .btn-print {
-            background: #4299e1;
-            color: white;
-            margin-top: 15px;
-        }
-        
-        .btn-print:hover {
-            background: #3182ce;
-        }
-        
-        @media print {
-            body {
-                background: white;
-            }
-            
-            .nav-tabs,
-            .form-section:first-child,
-            .btn,
-            header {
-                display: none;
-            }
-            
-            .main-content {
-                box-shadow: none;
-                padding: 0;
-            }
+        .botoes-documentos {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
         }
         
         @media (max-width: 768px) {
+            body {
+                padding: 8px;
+            }
+            
+            header {
+                flex-direction: column;
+                text-align: center;
+                gap: 10px;
+                padding: 16px;
+            }
+            
+            .main-content {
+                padding: 14px;
+            }
+            
             .form-row,
             .form-row-3 {
                 grid-template-columns: 1fr;
             }
             
             .stats-grid {
-                grid-template-columns: 1fr;
+                grid-template-columns: repeat(2, 1fr);
             }
             
-            header {
-                flex-direction: column;
-                text-align: center;
-            }
-            
+            /* Abas roláveis na horizontal em vez de quebrar a página */
             .nav-tabs {
-                flex-wrap: wrap;
+                flex-wrap: nowrap;
+                overflow-x: auto;
+                -webkit-overflow-scrolling: touch;
+            }
+            
+            .nav-tabs button {
+                flex: 0 0 auto;
+                padding: 10px 14px;
+            }
+            
+            /* Tabelas largas rolam dentro do cartão */
+            table {
+                display: block;
+                overflow-x: auto;
+                white-space: nowrap;
+                -webkit-overflow-scrolling: touch;
+            }
+            
+            .botoes-documentos .btn,
+            .form-section > .btn {
+                width: 100%;
+            }
+            
+            input, select, textarea, button {
+                font-size: 16px; /* evita zoom automático no iOS */
             }
         }
     </style>
@@ -382,8 +380,8 @@
         <!-- SEÇÃO DE BUSCA -->
         <div style="background: white; padding: 20px; border-radius: 10px; margin-bottom: 30px; box-shadow: 0 4px 15px rgba(0,0,0,0.1);">
             <h2 style="color: var(--cor-primaria); margin-bottom: 15px;">🔍 Buscar Aluno ou Professor</h2>
-            <div style="display: flex; gap: 10px; margin-bottom: 20px;">
-                <input type="text" id="buscaInput" placeholder="Digite o nome ou matrícula..." style="flex: 1; padding: 12px; border: 1px solid #ddd; border-radius: 5px; font-size: 1em;">
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px;">
+                <input type="text" id="buscaInput" placeholder="Digite o nome ou matrícula..." style="flex: 1 1 220px; min-width: 0; padding: 12px; border: 1px solid #ddd; border-radius: 5px; font-size: 1em;">
                 <button onclick="realizarBusca()" class="btn btn-primary" style="padding: 12px 30px;">Buscar</button>
                 <button onclick="limparBusca()" class="btn btn-secondary" style="padding: 12px 30px;">Limpar</button>
             </div>
@@ -654,25 +652,22 @@
             
             <!-- ABA: SECRETARIA -->
             <div id="secretaria" class="tab-pane">
-                <div class="nav-tabs" style="margin-bottom: 20px; margin-top: -20px;">
-                    <button onclick="mostrarDocumento('declaracao')" style="padding: 8px 15px; font-size: 0.9em;">📄 Declaração</button>
-                    <button onclick="mostrarDocumento('boletim')" style="padding: 8px 15px; font-size: 0.9em;">📋 Boletim</button>
-                    <button onclick="mostrarDocumento('historico')" style="padding: 8px 15px; font-size: 0.9em;">📚 Histórico</button>
-                </div>
-                
-                <div id="doc-declaracao" class="form-section" style="display: block;">
-                    <h3>Gerar Declaração</h3>
+                <div class="form-section">
+                    <h3>Emitir documentos</h3>
+                    <p style="color: #666; margin-bottom: 15px;">
+                        Os documentos saem com a logo e os dados da escola e são preenchidos automaticamente com as notas
+                        e faltas lançadas pelos professores. Eles abrem numa nova aba, prontos para imprimir ou salvar em PDF.
+                    </p>
                     <div class="form-row">
                         <div class="form-group">
-                            <label>Selecione o Aluno *</label>
-                            <select id="decl-aluno" required>
+                            <label for="doc-aluno">Aluno *</label>
+                            <select id="doc-aluno" required>
                                 <option value="">Carregando...</option>
                             </select>
                         </div>
                         <div class="form-group">
-                            <label>Tipo de Declaração *</label>
-                            <select id="decl-tipo" required>
-                                <option value="">Selecione um tipo</option>
+                            <label for="decl-tipo">Modelo de declaração</label>
+                            <select id="decl-tipo">
                                 <option value="matricula">Declaração de Matrícula</option>
                                 <option value="frequencia">Declaração de Frequência</option>
                                 <option value="conclusao">Declaração de Conclusão</option>
@@ -680,47 +675,13 @@
                             </select>
                         </div>
                     </div>
-                    <button class="btn btn-primary" onclick="gerarDeclaracao()">Gerar Declaração</button>
-                    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
-                </div>
-                
-                <div id="doc-boletim" class="form-section" style="display: none;">
-                    <h3>Gerar Boletim</h3>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Selecione o Aluno *</label>
-                            <select id="boletim-aluno" required>
-                                <option value="">Carregando...</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label>Bimestre *</label>
-                            <select id="boletim-bimestre" required>
-                                <option value="">Selecione</option>
-                                <option value="1">1º Bimestre</option>
-                                <option value="2">2º Bimestre</option>
-                                <option value="3">3º Bimestre</option>
-                                <option value="4">4º Bimestre</option>
-                            </select>
-                        </div>
+                    <div class="botoes-documentos">
+                        <button class="btn btn-primary" onclick="emitirDocumento('ficha')">📄 Ficha Individual</button>
+                        <button class="btn btn-primary" onclick="emitirDocumento('boletim')">📋 Boletim</button>
+                        <button class="btn btn-primary" onclick="emitirDocumento('historico')">📚 Histórico Escolar</button>
+                        <button class="btn btn-primary" onclick="emitirDocumento('declaracao')">📝 Declaração</button>
                     </div>
-                    <button class="btn btn-primary" onclick="gerarBoletim()">Gerar Boletim</button>
-                    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
                 </div>
-                
-                <div id="doc-historico" class="form-section" style="display: none;">
-                    <h3>Gerar Histórico Escolar</h3>
-                    <div class="form-group">
-                        <label>Selecione o Aluno *</label>
-                        <select id="historico-aluno" required>
-                            <option value="">Carregando...</option>
-                        </select>
-                    </div>
-                    <button class="btn btn-primary" onclick="gerarHistorico()">Gerar Histórico</button>
-                    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
-                </div>
-                
-                <div id="documento-preview"></div>
             </div>
             
             <!-- ABA: USUÁRIOS (somente administrador) -->
@@ -1954,12 +1915,13 @@
                 document.getElementById('stat-alunos').textContent = data.length;
                 
                 // Preencher selects
-                const selects = ['decl-aluno', 'boletim-aluno', 'historico-aluno'];
+                const selects = ['doc-aluno'];
                 selects.forEach(selectId => {
                     const select = document.getElementById(selectId);
                     let html = '<option value="">Selecione um aluno</option>';
                     data.forEach(aluno => {
-                        html += `<option value="${aluno.id}">${aluno.nome}</option>`;
+                        const turma = aluno.serie_nome ? ` – ${escaparHtml(aluno.serie_nome)}` : '';
+                        html += `<option value="${aluno.id}">${escaparHtml(aluno.nome)}${turma}</option>`;
                     });
                     select.innerHTML = html;
                 });
@@ -2300,188 +2262,11 @@
             }
         }
         
-        // Templates de documentos
-        function mostrarDocumento(tipo) {
-            document.querySelectorAll('[id^="doc-"]').forEach(el => el.style.display = 'none');
-            document.getElementById(`doc-${tipo}`).style.display = 'block';
-            event.target.classList.add('active');
-        }
-        
-        function gerarDeclaracao() {
-            const alunoId = document.getElementById('decl-aluno').value;
-            const tipo = document.getElementById('decl-tipo').value;
-            
-            if (!alunoId || !tipo) {
-                alert('Selecione aluno e tipo de declaração!');
-                return;
-            }
-            
-            // Template HTML
-            const html = `
-                <div class="documento-template">
-                    <div style="text-align: center; margin-bottom: 30px;">
-                        <h2>CENTRO EDUCACIONAL LETRAS & CORES</h2>
-                        <p style="color: #666;">CNPJ: 00.000.000/0000-00</p>
-                    </div>
-                    
-                    <div style="text-align: center; margin: 40px 0;">
-                        <h3>DECLARAÇÃO</h3>
-                    </div>
-                    
-                    <p style="line-height: 1.8; text-align: justify;">
-                        Declaro para os devidos fins que <strong>_________________________</strong>, 
-                        portador(a) do documento de identidade nº <strong>_________________________</strong>, 
-                        está devidamente matriculado(a) nesta instituição de ensino no período de <strong>2026</strong>.
-                    </p>
-                    
-                    <p style="line-height: 1.8; text-align: justify; margin-top: 20px;">
-                        A presente declaração é emitida a pedido do(a) interessado(a) para fins de <strong>${tipo}</strong>.
-                    </p>
-                    
-                    <div style="margin-top: 60px; text-align: center;">
-                        <p>Local e data: _________________________, _____ de ______________ de 2026.</p>
-                    </div>
-                    
-                    <div style="margin-top: 60px;">
-                        <p style="text-align: center;">_____________________________</p>
-                        <p style="text-align: center; font-size: 0.9em;">Diretor(a) / Responsável</p>
-                        <p style="text-align: center; margin-top: 5px;">Nome: _________________________</p>
-                    </div>
-                </div>
-            `;
-            
-            document.getElementById('documento-preview').innerHTML = html;
-        }
-        
-        function gerarBoletim() {
-            const alunoId = document.getElementById('boletim-aluno').value;
-            const bimestre = document.getElementById('boletim-bimestre').value;
-            
-            if (!alunoId || !bimestre) {
-                alert('Selecione aluno e bimestre!');
-                return;
-            }
-            
-            const html = `
-                <div class="documento-template">
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <h2>CENTRO EDUCACIONAL LETRAS & CORES</h2>
-                        <h3>BOLETIM ESCOLAR - ${bimestre}º BIMESTRE</h3>
-                    </div>
-                    
-                    <div style="margin: 20px 0; border: 1px solid #ddd; padding: 15px;">
-                        <p><strong>Aluno(a):</strong> _________________________</p>
-                        <p><strong>Turma:</strong> _________________________</p>
-                        <p><strong>Ano Letivo:</strong> 2026</p>
-                    </div>
-                    
-                    <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                        <thead>
-                            <tr style="background: #f0f0f0;">
-                                <th style="border: 1px solid #ddd; padding: 10px;">Disciplina</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Nota</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Conceito</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Frequência</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Português</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Matemática</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Ciências</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">História</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    
-                    <div style="margin-top: 30px;">
-                        <p><strong>Observações:</strong></p>
-                        <p style="border: 1px solid #ddd; padding: 10px; height: 60px;"></p>
-                    </div>
-                    
-                    <div style="margin-top: 40px; text-align: center;">
-                        <p>_____________________________</p>
-                        <p style="font-size: 0.9em;">Professora/Responsável</p>
-                    </div>
-                </div>
-            `;
-            
-            document.getElementById('documento-preview').innerHTML = html;
-        }
-        
-        function gerarHistorico() {
-            const alunoId = document.getElementById('historico-aluno').value;
-            
-            if (!alunoId) {
-                alert('Selecione um aluno!');
-                return;
-            }
-            
-            const html = `
-                <div class="documento-template">
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <h2>CENTRO EDUCACIONAL LETRAS & CORES</h2>
-                        <h3>HISTÓRICO ESCOLAR</h3>
-                    </div>
-                    
-                    <div style="margin: 20px 0; border: 1px solid #ddd; padding: 15px;">
-                        <p><strong>Aluno(a):</strong> _________________________</p>
-                        <p><strong>Data de Nascimento:</strong> _________________________</p>
-                        <p><strong>Filiação:</strong> _________________________</p>
-                    </div>
-                    
-                    <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                        <thead>
-                            <tr style="background: #f0f0f0;">
-                                <th style="border: 1px solid #ddd; padding: 10px;">Série/Ano</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Ano Letivo</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Resultado</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Observações</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Pré-Escolar</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">2024</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">1º Ano</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">2025</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    
-                    <div style="margin-top: 40px; text-align: center;">
-                        <p>Local e data: _________________________, _____ de ______________ de 2026.</p>
-                        <p style="margin-top: 50px;">_____________________________</p>
-                        <p style="font-size: 0.9em;">Diretor(a) / Responsável</p>
-                    </div>
-                </div>
-            `;
-            
-            document.getElementById('documento-preview').innerHTML = html;
+        // Documentos da secretaria (ficha, boletim, histórico, declarações): ver documentos.js
+        function emitirDocumento(tipo) {
+            const alunoId = document.getElementById('doc-aluno').value;
+            const extras = tipo === 'declaracao' ? { modelo: document.getElementById('decl-tipo').value } : {};
+            Documentos.abrir(tipo, alunoId, extras);
         }
         
         // Inicializar
@@ -2491,6 +2276,7 @@
         carregarAlunos();
         carregarProfessores();
     </script>
+    <script src="documentos.js"></script>
     <script src="escolar.js"></script>
 </body>
 </html>

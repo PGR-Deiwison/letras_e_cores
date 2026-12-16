@@ -355,6 +355,8 @@
             <button class="tab-btn active" onclick="abrirAba('atividades')">📋 Atividades</button>
             <button class="tab-btn" onclick="abrirAba('frequencia')">📅 Frequência</button>
             <button class="tab-btn" onclick="abrirAba('notas')">📊 Notas</button>
+            <button class="tab-btn" onclick="Documentos.abrir('ficha', obterDadosUsuario().id)">📄 Minha Ficha</button>
+            <button class="tab-btn" onclick="Documentos.abrir('boletim', obterDadosUsuario().id)">📋 Boletim</button>
         </div>
 
         <!-- Aba Atividades -->
@@ -384,7 +386,9 @@
 
     <footer>
         <p>&copy; 2026 Centro Educacional Letras & Cores. Todos os direitos reservados.</p>
+        <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600; color: inherit;">EVLux Digital</a></p>
     </footer>
+    <script src="documentos.js"></script>
 
     <script>
         const API_URL = window.location.origin + '/api';

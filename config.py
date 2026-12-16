@@ -91,8 +91,25 @@ FREQUENCIA_MINIMA_APROVACAO = 75  # Percentual
 MEDIA_APROVACAO = float(os.getenv('MEDIA_APROVACAO', 6))
 
 # ===== DADOS DA ESCOLA (usados nos históricos e documentos) =====
-ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Letras e Cores')
-ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', '')
+# Valores padrão tirados do site; confirme e ajuste pelas variáveis de ambiente no Render.
+ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Centro Educacional Letras e Cores')
+ESCOLA_SUBTITULO = os.getenv('ESCOLA_SUBTITULO', 'Ensino Infantil e Fundamental')
+ESCOLA_CNPJ = os.getenv('ESCOLA_CNPJ', '')
+ESCOLA_INEP = os.getenv('ESCOLA_INEP', '')                # código INEP / censo escolar
+ESCOLA_AUTORIZACAO = os.getenv('ESCOLA_AUTORIZACAO', '')  # ato de autorização de funcionamento
+ESCOLA_ENDERECO = os.getenv('ESCOLA_ENDERECO', 'Rua dos Coqueiros, 123 - São Jorge')
+ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', 'Maceió/AL')
+ESCOLA_CEP = os.getenv('ESCOLA_CEP', '')
+ESCOLA_TELEFONE = os.getenv('ESCOLA_TELEFONE', '(82) 90000-0000')
+ESCOLA_EMAIL = os.getenv('ESCOLA_EMAIL', 'secretaria@letrasecores.edu.br')
+ESCOLA_LOGO = os.getenv('ESCOLA_LOGO', 'imagens/logo.png')
+
+
+def dados_escola():
+    """Cabeçalho usado em todos os documentos emitidos (logo e dados da escola)."""
+    return {'nome': ESCOLA_NOME, 'subtitulo': ESCOLA_SUBTITULO, 'cnpj': ESCOLA_CNPJ, 'inep': ESCOLA_INEP,
+            'autorizacao': ESCOLA_AUTORIZACAO, 'endereco': ESCOLA_ENDERECO, 'cidade_uf': ESCOLA_CIDADE_UF,
+            'cep': ESCOLA_CEP, 'telefone': ESCOLA_TELEFONE, 'email': ESCOLA_EMAIL, 'logo': ESCOLA_LOGO}
 
 # ===== CONFIGURAÇÕES DE API =====
 JSON_SORT_KEYS = False

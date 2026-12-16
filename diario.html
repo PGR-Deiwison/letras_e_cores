@@ -6,6 +6,22 @@
     <title>Diário de Classe - Letras & Cores</title>
     <link rel="icon" type="image/png" href="imagens/logo.png">
     <link rel="stylesheet" type="text/css" href="estilo.css">
+    <style>
+        .ficha-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+        .ficha-item { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            padding: 12px 14px; background: #fff; border: 1px solid #dde7df; border-radius: 10px; }
+        .ficha-item span { font-weight: 600; color: #2c5530; overflow-wrap: anywhere; }
+        .btn-ficha { flex-shrink: 0; min-height: 40px; padding: 8px 14px; border: none; border-radius: 8px;
+            background: #4a7c59; color: #fff; font-weight: 600; cursor: pointer; }
+        .btn-ficha:hover { background: #2c5530; }
+        .btn-ficha-mini { padding: 4px 10px; min-height: 32px; font-size: 0.85rem; }
+        .seletores-notas { margin-bottom: 15px; display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+        .seletores-notas select { padding: 8px; margin-left: 10px; border-radius: 4px; max-width: 100%; }
+        @media (max-width: 600px) {
+            .seletores-notas > div { width: 100%; }
+            .seletores-notas select { display: block; width: 100%; margin: 6px 0 0; min-height: 42px; }
+        }
+    </style>
 </head>
 <body>
     <header>
@@ -40,6 +56,7 @@
             <button class="tab-btn active" onclick="mostrarAba('chamada')">Lista de Chamada</button>
             <button class="tab-btn" onclick="mostrarAba('faltas')">Relatório de Faltas</button>
             <button class="tab-btn" onclick="mostrarAba('notas')">Notas por Bimestre</button>
+            <button class="tab-btn" onclick="mostrarAba('fichas')">Ficha do Aluno</button>
         </div>
 
         <!-- ABA: LISTA DE CHAMADA -->
@@ -133,10 +150,10 @@
             <h3>Notas por Disciplina e Bimestre</h3>
             
             <!-- Seletores de Bimestre e Disciplina -->
-            <div style="margin-bottom: 15px; display: flex; gap: 20px; align-items: center;">
+            <div class="seletores-notas">
                 <div>
                     <label for="bimestreSelecionado" style="font-weight: bold;">Selecione o Bimestre:</label>
-                    <select id="bimestreSelecionado" onchange="carregarDisciplinas()" style="padding: 8px; margin-left: 10px; border-radius: 4px;">
+                    <select id="bimestreSelecionado" onchange="carregarDisciplinas()">
                         <option value="">-- Escolha um bimestre --</option>
                         <option value="1">1º Bimestre</option>
                         <option value="2">2º Bimestre</option>
@@ -146,7 +163,7 @@
                 </div>
                 <div>
                     <label for="disciplinaSelecionada" style="font-weight: bold;">Selecione a Disciplina:</label>
-                    <select id="disciplinaSelecionada" onchange="carregarBimestre()" style="padding: 8px; margin-left: 10px; border-radius: 4px;">
+                    <select id="disciplinaSelecionada" onchange="carregarBimestre()">
                         <option value="">-- Escolha uma disciplina --</option>
                     </select>
                 </div>
@@ -170,18 +187,31 @@
                         <th>3º Bimestre</th>
                         <th>4º Bimestre</th>
                         <th>Média Geral</th>
+                        <th>Ficha</th>
                     </tr>
                 </thead>
                 <tbody id="bodyNotas">
-                    <tr><td colspan="6" class="msg-vazio">Carregando...</td></tr>
+                    <tr><td colspan="7" class="msg-vazio">Carregando...</td></tr>
                 </tbody>
             </table>
+        </div>
+
+        <!-- ABA: FICHA INDIVIDUAL DO ALUNO -->
+        <div id="fichas" class="tab-content">
+            <h3>Ficha Individual do Aluno</h3>
+            <p style="color: #555; margin-bottom: 15px;">
+                A ficha é preenchida automaticamente com as notas e faltas que você lança no diário.
+                Ela abre numa nova aba, pronta para consultar ou imprimir.
+            </p>
+            <div id="listaFichas" class="ficha-lista"><p class="msg-vazio">Carregando...</p></div>
         </div>
     </section>
 
     <footer>
         <p>&copy; 2026 Centro Educacional Letras & Cores. Todos os direitos reservados.</p>
+        <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600; color: inherit;">EVLux Digital</a></p>
     </footer>
+    <script src="documentos.js"></script>
     <script>
         const API_URL = window.location.origin + '/api';
         let serieAtual = null;
@@ -333,11 +363,35 @@
             if (aba === 'faltas') {
                 carregarDadosFaltas();
             }
+            if (aba === 'fichas') {
+                montarListaFichas();
+            }
         }
 
         // Variáveis globais para armazenar alunos e mês selecionado
         let alunosData = [];
         let mesAtual = null;
+
+        function abrirFicha(alunoId) {
+            Documentos.abrir('ficha', alunoId);
+        }
+
+        function montarListaFichas() {
+            const lista = document.getElementById('listaFichas');
+            if (!alunosData.length) {
+                lista.innerHTML = '<p class="msg-vazio">Nenhum aluno nesta turma.</p>';
+                return;
+            }
+            lista.innerHTML = alunosData.map(aluno => `
+                <div class="ficha-item">
+                    <span>${escaparTexto(aluno.nome)}</span>
+                    <button class="btn-ficha" onclick="abrirFicha(${Number(aluno.id)})">📄 Ver ficha</button>
+                </div>`).join('');
+        }
+
+        function escaparTexto(valor) {
+            return String(valor ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
 
         // Carregar alunos da API
         async function carregarAlunos() {
@@ -644,7 +698,7 @@
                     const percentualFaltas = ((faltas.total / diasAulaAnual) * 100).toFixed(2);
                     
                     let row = `<tr>
-                        <td>${aluno ? aluno.nome : 'Aluno ' + alunoId}</td>
+                        <td>${aluno ? escaparTexto(aluno.nome) : 'Aluno ' + alunoId}</td>
                         <td style="font-weight: bold; color: #dc3545;">${faltas.total}</td>`;
                     
                     // Adicionar faltas por mês
@@ -700,19 +754,20 @@
                     const media = notasValidas.length > 0 ? (notasValidas.reduce((a, b) => a + b, 0) / notasValidas.length).toFixed(2) : '-';
                     
                     html += `<tr>
-                        <td>${aluno ? aluno.nome : 'Aluno ' + alunoId}</td>
+                        <td>${aluno ? escaparTexto(aluno.nome) : 'Aluno ' + alunoId}</td>
                         <td style="text-align: center; font-weight: ${notasAluno[1] !== null && notasAluno[1] < 6 ? 'bold; color: #dc3545' : 'normal'}">${notasAluno[1] !== null ? notasAluno[1].toFixed(1) : '-'}</td>
                         <td style="text-align: center; font-weight: ${notasAluno[2] !== null && notasAluno[2] < 6 ? 'bold; color: #dc3545' : 'normal'}">${notasAluno[2] !== null ? notasAluno[2].toFixed(1) : '-'}</td>
                         <td style="text-align: center; font-weight: ${notasAluno[3] !== null && notasAluno[3] < 6 ? 'bold; color: #dc3545' : 'normal'}">${notasAluno[3] !== null ? notasAluno[3].toFixed(1) : '-'}</td>
                         <td style="text-align: center; font-weight: ${notasAluno[4] !== null && notasAluno[4] < 6 ? 'bold; color: #dc3545' : 'normal'}">${notasAluno[4] !== null ? notasAluno[4].toFixed(1) : '-'}</td>
                         <td><strong style="color: ${media !== '-' && parseFloat(media) < 6 ? '#dc3545' : '#28a745'}">${media}</strong></td>
+                        <td><button class="btn-ficha btn-ficha-mini" onclick="abrirFicha(${Number(alunoId)})">📄 Ficha</button></td>
                     </tr>`;
                 });
                 
-                document.getElementById('bodyNotas').innerHTML = html || '<tr><td colspan="6">Nenhum dado de notas</td></tr>';
+                document.getElementById('bodyNotas').innerHTML = html || '<tr><td colspan="7">Nenhum dado de notas</td></tr>';
             } catch (error) {
                 console.error('Erro:', error);
-                document.getElementById('bodyNotas').innerHTML = '<tr><td colspan="6">Erro ao carregar dados</td></tr>';
+                document.getElementById('bodyNotas').innerHTML = '<tr><td colspan="7">Erro ao carregar dados</td></tr>';
             }
         }
 

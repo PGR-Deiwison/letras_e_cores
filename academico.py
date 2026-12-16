@@ -962,6 +962,120 @@ class AcademicoMixin:
                                     for d in calculo['disciplinas']]})
             return sorted(registros, key=lambda r: r['ano'])
 
+    # ===== FICHA INDIVIDUAL DO ALUNO =====
+    # Montada na hora a partir das notas e da frequência lançadas pelo professor: não precisa de
+    # preenchimento manual e está sempre atualizada.
+
+    @staticmethod
+    def _bimestres_por_divisao(inicio: str, fim: str) -> List[Dict]:
+        """Sem períodos cadastrados nos prazos, divide o ano letivo em 4 partes iguais."""
+        d0, d1 = date.fromisoformat(inicio[:10]), date.fromisoformat(fim[:10])
+        passo = max((d1 - d0).days + 1, 4) / 4
+        periodos = []
+        for b in range(4):
+            ini = d0 + timedelta(days=round(passo * b))
+            fim_b = d1 if b == 3 else d0 + timedelta(days=round(passo * (b + 1)) - 1)
+            periodos.append({'bimestre': b + 1, 'periodo_inicio': ini.isoformat(), 'periodo_fim': fim_b.isoformat()})
+        return periodos
+
+    def ficha_individual(self, aluno_id: int, ano: Optional[int] = None) -> Dict[str, Any]:
+        """Ficha individual: notas por disciplina e bimestre, faltas por bimestre, resultado e histórico."""
+        anos_historico = self.historico_completo(aluno_id)
+        with self.transacao() as t:
+            matriculas = t.consultar(
+                '''SELECT m.*, al.ano, s.nome AS serie_nome, s.turno, n.nome AS nivel_nome FROM matriculas m
+                   JOIN anos_letivos al ON al.id = m.ano_letivo_id
+                   LEFT JOIN series s ON s.id = m.serie_id LEFT JOIN niveis n ON n.id = m.nivel_id
+                   WHERE m.aluno_id = ? ORDER BY al.ano''', (aluno_id,))
+            if not matriculas:
+                raise ErroNegocio('O aluno não possui matrícula em nenhum ano letivo')
+            if ano is None:
+                matricula = next((m for m in reversed(matriculas) if m['status'] == 'cursando'), matriculas[-1])
+            else:
+                matricula = next((m for m in matriculas if m['ano'] == ano), None)
+                if not matricula:
+                    raise ErroNegocio(f'O aluno não possui matrícula em {ano}')
+
+            ano_letivo = t.um('SELECT * FROM anos_letivos WHERE id = ?', (matricula['ano_letivo_id'],))
+            calculo = self._calcular(t, matricula)
+
+            # Notas detalhadas (AVM, AVB, REC, MB) e observações do professor
+            detalhes: Dict[str, Dict[int, Dict]] = {}
+            observacoes = []
+            for n in t.consultar(
+                    '''SELECT n.disciplina, n.bimestre, n.nota, n.avm, n.avb, n.rec, n.mb, n.observacao,
+                              p.nome AS professor_nome FROM notas n LEFT JOIN professores p ON p.id = n.professor_id
+                       WHERE n.aluno_id = ? AND n.ano_letivo_id = ? ORDER BY n.bimestre''',
+                    (aluno_id, ano_letivo['id'])):
+                detalhes.setdefault(n['disciplina'].casefold(), {})[n['bimestre']] = n
+                if n['observacao']:
+                    observacoes.append({'disciplina': n['disciplina'], 'bimestre': n['bimestre'],
+                                        'professor': n['professor_nome'], 'texto': n['observacao']})
+
+            disciplinas = []
+            for d in calculo['disciplinas']:
+                por_bim = detalhes.get(d['disciplina'].casefold(), {})
+                bimestres = []
+                for b in (1, 2, 3, 4):
+                    n = por_bim.get(b) or {}
+                    bimestres.append({'bimestre': b, 'avm': n.get('avm'), 'avb': n.get('avb'), 'rec': n.get('rec'),
+                                      'nota': d[f'b{b}']})
+                professores = sorted({n['professor_nome'] for n in por_bim.values() if n.get('professor_nome')})
+                if d['media_final'] is not None:
+                    situacao = 'aprovado' if d['media_final'] >= config.MEDIA_APROVACAO else 'reprovado'
+                else:
+                    situacao = 'em_andamento'
+                disciplinas.append({'disciplina': d['disciplina'], 'professores': professores, 'bimestres': bimestres,
+                                    'media_parcial': d['media_parcial'], 'media_final': d['media_final'],
+                                    'situacao': situacao})
+
+            # Frequência por bimestre (dias letivos registrados × faltas)
+            inicio, fim = self.intervalo_ano_letivo(ano_letivo)
+            prazos = [p for p in self._prazos_do_ano(t, ano_letivo['id']) if p['periodo_inicio'] and p['periodo_fim']]
+            periodos = prazos or self._bimestres_por_divisao(inicio, fim)
+            freq = {b: {'bimestre': b, 'dias_letivos': 0, 'faltas': 0, 'presencas': 0} for b in (1, 2, 3, 4)}
+            for f in t.consultar('SELECT data, presente, observacao FROM frequencia '
+                                 'WHERE aluno_id = ? AND data BETWEEN ? AND ?', (aluno_id, inicio, fim)):
+                obs = f['observacao'] or ''
+                if 'SEM_AULA' in obs or 'FERIADO' in obs or not eh_dia_util(f['data']):
+                    continue
+                b = self._bimestre_da_data(periodos, str(f['data'])) or 1
+                freq[b]['dias_letivos'] += 1
+                freq[b]['presencas' if f['presente'] else 'faltas'] += 1
+            frequencia = []
+            for b in (1, 2, 3, 4):
+                item = freq[b]
+                item['percentual'] = (round(item['presencas'] / item['dias_letivos'] * 100, 1)
+                                      if item['dias_letivos'] else None)
+                frequencia.append(item)
+
+            historico = [{'ano': h['ano'], 'serie_nome': h['serie_nome'], 'escola': h.get('escola'),
+                          'resultado': h['resultado'],
+                          'media_geral': h['media_geral'] if h['media_geral'] is not None
+                          else _media([_media([d.get(b) for b in ('b1', 'b2', 'b3', 'b4')])
+                                       for d in h.get('disciplinas') or []]),
+                          'frequencia_percentual': h['frequencia_percentual']}
+                         for h in anos_historico]
+
+            return {
+                'ano': ano_letivo['ano'], 'anos_disponiveis': [m['ano'] for m in matriculas],
+                'ano_status': ano_letivo['status'],
+                'matricula': {'id': matricula['id'], 'serie_nome': matricula['serie_nome'],
+                              'nivel_nome': matricula['nivel_nome'], 'turno': matricula['turno'],
+                              'status': matricula['status'], 'data_matricula': matricula['data_matricula']},
+                'disciplinas': disciplinas, 'frequencia': frequencia,
+                'frequencia_total': {'dias_letivos': calculo['dias_letivos'], 'faltas': calculo['faltas'],
+                                     'percentual': calculo['frequencia_percentual']},
+                'media_geral': calculo['media_geral'],
+                'media_geral_parcial': _media([d['media_parcial'] for d in disciplinas]),
+                'resultado': calculo['resultado'] if ano_letivo['status'] == 'encerrado' or calculo['manual']
+                else ('em_andamento' if calculo['resultado'] == 'pendente' else calculo['resultado']),
+                'resultado_calculado': calculo['resultado_calculado'], 'pendencias': calculo['pendencias'],
+                'motivos': calculo['motivos'], 'observacoes': observacoes, 'historico': historico,
+                'media_aprovacao': config.MEDIA_APROVACAO,
+                'frequencia_minima': config.FREQUENCIA_MINIMA_APROVACAO,
+                'gerado_em': datetime.now().strftime('%Y-%m-%d %H:%M')}
+
     # ===== PRAZOS DE LANÇAMENTO E REABERTURA =====
     # O professor só lança (notas, faltas, atividades) dentro da janela do bimestre ou com reabertura
     # vigente; coordenação e administração não dependem do prazo (a checagem é feita só para professores).

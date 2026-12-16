@@ -509,6 +509,39 @@ class TestPrazosHttp(BaseApi):
         self.assertEqual(self.req('GET', f'/api/series/{self.serie1}/professores', self.coord).status_code, 200)
 
 
+class TestFichaIndividual(BaseApi):
+    def test_ficha_preenchida_com_notas_e_faltas(self):
+        self.req('POST', '/api/notas', self.prof, aluno_id=self.aluno_id, disciplina='Matemática', bimestre=1, avm=9, avb=7)
+        self.req('POST', '/api/frequencia', self.prof, aluno_id=self.aluno_id, data='2027-03-03', presente=False)
+        r = self.req('GET', f'/api/alunos/{self.aluno_id}/ficha', self.prof)
+        self.assertEqual(r.status_code, 200, r.get_json())
+        corpo = r.get_json()
+        self.assertEqual(corpo['escola']['logo'], 'imagens/logo.png')
+        self.assertNotIn('cpf', corpo['aluno'])  # professor não vê documentos pessoais
+        ficha = corpo['ficha']
+        mat = next(d for d in ficha['disciplinas'] if d['disciplina'] == 'Matemática')
+        self.assertEqual(mat['bimestres'][0]['nota'], 8.0)
+        self.assertEqual(mat['bimestres'][0]['avm'], 9)
+        self.assertGreaterEqual(ficha['frequencia_total']['faltas'], 1)
+        self.assertEqual(sum(b['faltas'] for b in ficha['frequencia']), ficha['frequencia_total']['faltas'])
+        self.assertEqual(ficha['historico'][-1]['resultado'], 'em_andamento')
+        self.assertIn('cpf', self.req('GET', f'/api/alunos/{self.aluno_id}/ficha', self.sec).get_json()['aluno'])
+
+    def test_permissoes_da_ficha(self):
+        self.assertEqual(self.req('GET', f'/api/alunos/{self.aluno_id}/ficha', self.aluno).status_code, 200)
+        self.assertEqual(self.req('GET', f'/api/alunos/{self.aluno2_id}/ficha', self.aluno).status_code, 403)
+        self.assertEqual(self.req('GET', f'/api/alunos/{self.aluno2_id}/ficha', self.prof).status_code, 403)
+        self.assertEqual(self.req('GET', f'/api/alunos/{self.aluno_id}/ficha?ano=1999', self.sec).status_code, 400)
+        self.assertEqual(self.c.get(f'/api/alunos/{self.aluno_id}/ficha').status_code, 401)
+
+    def test_dados_da_escola(self):
+        r = self.req('GET', '/api/escola', self.prof)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('nome', r.get_json())
+        self.assertEqual(self.c.get('/api/escola').status_code, 401)
+        self.assertEqual(self.c.get('/documentos.js').status_code, 200)
+
+
 class TestEstaticos(BaseApi):
     def test_arquivos_sensiveis_nao_sao_servidos(self):
         for caminho in ('/app.py', '/escola.db', '/.env', '/config.py', '/requirements.txt', '/../app.py', '/banco_dados.py'):

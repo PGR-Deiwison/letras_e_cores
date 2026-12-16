@@ -825,7 +825,7 @@ def _dados_aluno(dados, criacao):
     if 'cpf_responsavel' in dados:
         campos['cpf_responsavel'] = cpf_formatado(texto(dados, 'cpf_responsavel', 20),
                                                   rotulo='CPF do responsável')
-    for campo, maximo in (('endereco', 250), ('responsavel', 150), ('telefone', 30)):
+    for campo, maximo in (('endereco', 250), ('responsavel', 150), ('telefone', 30), ('naturalidade', 100)):
         if campo in dados:
             campos[campo] = texto(dados, campo, maximo)
     if 'data_nascimento' in dados:
@@ -878,7 +878,8 @@ def criar_aluno():
         campos['nome'], campos.get('email', ''), campos['cpf'], campos.get('cpf_responsavel', ''),
         campos.get('endereco', ''), senha, campos['serie_id'], campos.get('data_nascimento', ''),
         campos.get('responsavel', ''), campos.get('telefone', ''), foto,
-        permitir_excedente=booleano(dados.get('permitir_excedente', False)))
+        permitir_excedente=booleano(dados.get('permitir_excedente', False)),
+        naturalidade=campos.get('naturalidade', ''))
     auditar('criar_aluno', 'alunos', resultado['id'], resultado['matricula'])
     return jsonify({'sucesso': True, 'id': resultado['id'], 'matricula': resultado['matricula'],
                     'mensagem': f"Aluno {campos['nome']} cadastrado com sucesso. Matrícula: {resultado['matricula']}"}), 201

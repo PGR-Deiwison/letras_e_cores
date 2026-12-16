@@ -539,6 +539,11 @@ class TestFichaIndividual(BaseApi):
         self.assertEqual(self.req('GET', f'/api/alunos/{self.aluno_id}/ficha?ano=1999', self.sec).status_code, 400)
         self.assertEqual(self.c.get(f'/api/alunos/{self.aluno_id}/ficha').status_code, 401)
 
+    def test_naturalidade_para_o_certificado(self):
+        r = self.req('PUT', f'/api/alunos/{self.aluno_id}', self.sec, naturalidade='Maceió/AL')
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertEqual(self.req('GET', f'/api/alunos/{self.aluno_id}/historico', self.sec).get_json()['aluno']['naturalidade'], 'Maceió/AL')
+
     def test_dados_da_escola(self):
         r = self.req('GET', '/api/escola', self.prof)
         self.assertEqual(r.status_code, 200)

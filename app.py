@@ -1722,4 +1722,11 @@ def excluir_historico(aluno_id, historico_id):
 
 
 if __name__ == '__main__':
+    if config.PRODUCTION and not os.getenv('USAR_SERVIDOR_FLASK'):
+        # Em produção (Render) "python app.py" passa a usar o Gunicorn, servidor próprio para
+        # produção, mesmo que o Start Command do painel continue como "python app.py".
+        import sys
+        os.execv(sys.executable, [sys.executable, '-m', 'gunicorn', 'app:app',
+                                  '--workers', os.getenv('WEB_CONCURRENCY', '2'), '--threads', '2',
+                                  '--timeout', '120', '--bind', f'0.0.0.0:{config.PORT}'])
     app.run(debug=config.DEBUG, host=config.HOST, port=config.PORT)

@@ -156,8 +156,8 @@ TABELAS_ACADEMICO = [
 COLUNAS_ACADEMICO = {
     'series': {'ano_letivo_id': 'INTEGER', 'nivel_id': 'INTEGER', 'turno': 'TEXT', 'sala': 'TEXT',
                'vagas': 'INTEGER'},
-    'alunos': {'situacao': "TEXT DEFAULT 'ativo'"},
-    'alunos_mortos': {'situacao': 'TEXT'},
+    'alunos': {'situacao': "TEXT DEFAULT 'ativo'", 'naturalidade': 'TEXT'},
+    'alunos_mortos': {'situacao': 'TEXT', 'naturalidade': 'TEXT'},
     'notas': {'ano_letivo_id': 'INTEGER', 'disciplina_id': 'INTEGER'},
     'notas_mortas': {'ano_letivo_id': 'INTEGER', 'disciplina_id': 'INTEGER'},
     'atividades': {'hora_inicio': 'TEXT', 'hora_fim': 'TEXT', 'tipo': 'TEXT'},

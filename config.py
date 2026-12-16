@@ -100,9 +100,9 @@ ESCOLA_AUTORIZACAO = os.getenv('ESCOLA_AUTORIZACAO',
                                'Proc. em tramitação E:01800 0000030052/2024/SEDUC SUSECOM')  # ato de autorização de funcionamento
 ESCOLA_ENDERECO = os.getenv('ESCOLA_ENDERECO', 'Rua Beira Rio, 15 - Cruz das Almas')
 ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', 'Maceió/AL')
-ESCOLA_CEP = os.getenv('ESCOLA_CEP', '58038-186')
+ESCOLA_CEP = os.getenv('ESCOLA_CEP', '57038-186')
 ESCOLA_TELEFONE = os.getenv('ESCOLA_TELEFONE', '(82) 99385-8882')
-ESCOLA_EMAIL = os.getenv('ESCOLA_EMAIL', 'secretaria@letrasecores.edu.br')
+ESCOLA_EMAIL = os.getenv('ESCOLA_EMAIL', '')
 ESCOLA_LOGO = os.getenv('ESCOLA_LOGO', 'imagens/logo.png')
 
 

@@ -166,54 +166,166 @@ const Documentos = (() => {
         };
     }
 
-    // ===== HISTÓRICO ESCOLAR =====
+    // ===== HISTÓRICO ESCOLAR (modelo oficial da escola: certificado + quadro do 1º ao 5º ano) =====
+    const SERIES_FUNDAMENTAL = [1, 2, 3, 4, 5];
+    const DISCIPLINAS_OFICIAIS = ['Língua Portuguesa', 'Matemática', 'Ciências', 'História', 'Geografia', 'Artes',
+        'Ética e Cidadania', 'L.E.M. Inglês', 'Educação Física'];
+    const ALIAS_DISCIPLINAS = {
+        portugues: 'Língua Portuguesa', linguaportuguesa: 'Língua Portuguesa', matematica: 'Matemática',
+        ciencias: 'Ciências', ciencia: 'Ciências', historia: 'História', geografia: 'Geografia', arte: 'Artes',
+        artes: 'Artes', eticaecidadania: 'Ética e Cidadania', ingles: 'L.E.M. Inglês', lemingles: 'L.E.M. Inglês',
+        linguainglesa: 'L.E.M. Inglês', educacaofisica: 'Educação Física', edfisica: 'Educação Física'
+    };
+    const ESTADOS = { AC: 'Acre', AL: 'Alagoas', AP: 'Amapá', AM: 'Amazonas', BA: 'Bahia', CE: 'Ceará', DF: 'Distrito Federal',
+        ES: 'Espírito Santo', GO: 'Goiás', MA: 'Maranhão', MT: 'Mato Grosso', MS: 'Mato Grosso do Sul', MG: 'Minas Gerais',
+        PA: 'Pará', PB: 'Paraíba', PR: 'Paraná', PE: 'Pernambuco', PI: 'Piauí', RJ: 'Rio de Janeiro', RN: 'Rio Grande do Norte',
+        RS: 'Rio Grande do Sul', RO: 'Rondônia', RR: 'Roraima', SC: 'Santa Catarina', SP: 'São Paulo', SE: 'Sergipe', TO: 'Tocantins' };
+    const CRITERIO_APURACAO = [
+        '1º, 2º e 4º ano: sem atribuição de notas, avaliação formativa periódica com Parecer Descritivo Individual, Ficha Individual de avaliação sobre desenvolvimento afetivo e cognitivo sendo aprovado em Progressão Continuada (APC). Em consonância à LDB 9.394/96, Resolução CEB/CEE/AL Nº 08/2007 e Portaria Nº 22/2008.',
+        '3º e 5º ano: com avaliação formativa e somativa, Parecer Descritivo Individual, Ficha Individual de Avaliação sobre o desenvolvimento sócio afetivo e cognitivo com aprovação através de Média Global Final: mínimo 6,0 (seis).',
+        'Frequência igual ou superior a 75% da carga horária anual para aprovação.'
+    ];
+
+    const chaveTexto = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+    const nomeOficial = nome => ALIAS_DISCIPLINAS[chaveTexto(nome)] || nome;
+    const serieNumero = nome => { const m = String(nome || '').match(/([1-9])\s*[ºª°o]?\s*ano/i); return m ? Number(m[1]) : null; };
+    const dataLonga = iso => { if (!iso) return null; const [a, m, d] = String(iso).slice(0, 10).split('-').map(Number); return `${d} de ${MESES[m - 1]} de ${a}`; };
+
+    function separarCidadeUf(texto) {
+        const partes = String(texto || '').split(/\s*[\/-]\s*/).filter(Boolean);
+        const uf = partes.length > 1 && /^[A-Za-z]{2}$/.test(partes[partes.length - 1]) ? partes.pop().toUpperCase() : '';
+        return { cidade: partes.join(' - '), uf };
+    }
+
     async function historico(alunoId) {
         const [r, e] = await Promise.all([api(`/alunos/${alunoId}/historico`), escola()]);
         const a = r.aluno;
         const anos = r.anos || [];
-        const disciplinas = [...new Set(anos.flatMap(h => (h.disciplinas || []).map(d => d.disciplina)))].sort((x, y) => x.localeCompare(y, 'pt-BR'));
-        const notaDe = (h, nome) => {
-            const d = (h.disciplinas || []).find(x => x.disciplina === nome);
-            if (!d) return '–';
-            return d.media_final === null && h.origem === 'andamento' ? `${nota(mediaParcial({ disciplinas: [d] }))}*` : nota(d.media_final);
+
+        // Um registro por série (1º ao 5º ano); se o aluno repetiu, vale o ano mais recente
+        const porSerie = {};
+        anos.forEach(h => { const n = serieNumero(h.serie_nome); if (SERIES_FUNDAMENTAL.includes(n)) porSerie[n] = h; });
+        const semNotas = h => !(h.disciplinas || []).some(d => [d.b1, d.b2, d.b3, d.b4, d.media_final].some(v => v !== null && v !== undefined));
+        const palavraVertical = h => {
+            if (['transferido', 'desistente'].includes(h.resultado)) return h.resultado.toUpperCase();
+            if (h.resultado === 'aprovado' && semNotas(h)) return 'APC';
+            return null;
         };
-        const cab = anos.map(h => `<th>${h.ano}<span class="doc-det">${esc(h.serie_nome)}</span></th>`).join('');
-        const matriz = disciplinas.map(nome => `<tr><td>${esc(nome)}</td>${anos.map(h => `<td>${notaDe(h, nome)}</td>`).join('')}</tr>`).join('');
-        const resumo = anos.map(h => `
-            <tr><td>${h.ano}</td><td>${esc(h.serie_nome)}</td><td>${esc(h.escola || e.nome)}</td><td>${esc(h.cidade_uf || '')}</td>
-                <td>${h.dias_letivos ?? '–'}</td><td>${h.faltas ?? '–'}</td><td>${pct(h.frequencia_percentual)}</td>
-                <td>${h.media_geral === null && h.origem === 'andamento' ? `${nota(mediaParcial(h))}*` : nota(h.media_geral)}</td><td>${resultado(h.resultado)}</td></tr>`).join('');
-        const obs = anos.filter(h => h.observacao).map(h => `<li><strong>${h.ano}:</strong> ${esc(h.observacao)}</li>`).join('');
+
+        // Disciplinas: a lista oficial e qualquer outra lançada no sistema
+        const disciplinas = [...DISCIPLINAS_OFICIAIS];
+        Object.values(porSerie).forEach(h => (h.disciplinas || []).forEach(d => {
+            const nome = nomeOficial(d.disciplina);
+            if (!disciplinas.includes(nome)) disciplinas.push(nome);
+        }));
+
+        const celula = (h, nome, linha) => {
+            if (!h) return '-';
+            const vertical = palavraVertical(h);
+            if (vertical) return vertical[linha] || '-';
+            const d = (h.disciplinas || []).find(x => nomeOficial(x.disciplina) === nome);
+            if (!d) return '-';
+            if (d.media_final === null && h.origem === 'andamento') {
+                const parcial = mediaParcial({ disciplinas: [d] });
+                return parcial === null ? '-' : `${nota(parcial)}*`;
+            }
+            return nota(d.media_final);
+        };
+        const cargaTotal = h => {
+            if (!h) return '-';
+            if (h.carga_horaria_total) return h.carga_horaria_total;
+            const soma = (h.disciplinas || []).reduce((s, d) => s + (d.carga_horaria || 0), 0);
+            return soma || '';
+        };
+        const mediaGlobal = h => {
+            if (!h || palavraVertical(h)) return '-';
+            if (h.media_geral === null && h.origem === 'andamento') { const p = mediaParcial(h); return p === null ? '-' : `${nota(p)}*`; }
+            return nota(h.media_geral);
+        };
+
+        const quadro = `
+            <table class="doc-tabela doc-historico-quadro">
+                <thead>
+                    <tr><th colspan="${SERIES_FUNDAMENTAL.length + 1}" style="text-align:center">ENSINO FUNDAMENTAL</th></tr>
+                    <tr><th>DISCIPLINA</th>${SERIES_FUNDAMENTAL.map(n => `<th>${n}º ano</th>`).join('')}</tr>
+                </thead>
+                <tbody>
+                    ${disciplinas.map((nome, i) => `<tr><td><strong>${esc(nome)}</strong></td>${SERIES_FUNDAMENTAL.map(n => `<td>${celula(porSerie[n], nome, i)}</td>`).join('')}</tr>`).join('')}
+                </tbody>
+                <tfoot>
+                    <tr><td>C. H. (TOTAL)</td>${SERIES_FUNDAMENTAL.map(n => `<td>${cargaTotal(porSerie[n])}</td>`).join('')}</tr>
+                    <tr><td>MÉDIA GLOBAL</td>${SERIES_FUNDAMENTAL.map(n => `<td>${mediaGlobal(porSerie[n])}</td>`).join('')}</tr>
+                    <tr><td>Frequência (%)</td>${SERIES_FUNDAMENTAL.map(n => `<td>${porSerie[n] && porSerie[n].frequencia_percentual !== null && porSerie[n].frequencia_percentual !== undefined ? pct(porSerie[n].frequencia_percentual) : ''}</td>`).join('')}</tr>
+                </tfoot>
+            </table>`;
+
+        const estabelecimentos = `
+            <table class="doc-tabela">
+                <thead><tr><th>SÉRIE</th><th>ANO</th><th>ESTABELECIMENTO</th><th>CIDADE</th><th>U.F</th></tr></thead>
+                <tbody>${SERIES_FUNDAMENTAL.map(n => {
+                    const h = porSerie[n];
+                    if (!h) return `<tr><td><strong>${n}º ano</strong></td><td>-</td><td>-</td><td>-</td><td>-</td></tr>`;
+                    const { cidade, uf } = separarCidadeUf(h.cidade_uf || e.cidade_uf);
+                    return `<tr><td><strong>${n}º ano</strong></td><td>${h.ano}</td><td>${esc(h.escola || e.nome)}</td><td>${esc(cidade || '-')}</td><td>${esc(uf || '-')}</td></tr>`;
+                }).join('')}</tbody>
+            </table>`;
+
+        // Observações: anos em Progressão Continuada + o que a secretaria registrou
+        const anosApc = Object.values(porSerie).filter(h => palavraVertical(h) === 'APC').map(h => h.ano).sort();
+        const observacoes = [];
+        if (anosApc.length) {
+            const lista = anosApc.length > 1 ? `${anosApc.slice(0, -1).join(', ')} e ${anosApc[anosApc.length - 1]}` : anosApc[0];
+            observacoes.push(`O(A) aluno(a) foi Aprovado(a) em Progressão Continuada (APC) ${anosApc.length > 1 ? 'nos anos' : 'no ano'} de ${lista}. Em consonância à LDB 9.394/96, Resolução CEB/CEE/AL Nº 08/2007 e Portaria Nº 22/2008.`);
+        }
+        anos.filter(h => h.observacao).forEach(h => observacoes.push(`${h.ano}: ${h.observacao}`));
+        if (Object.values(porSerie).some(h => h.origem === 'andamento')) observacoes.push('* Ano letivo em andamento: média parcial com as notas lançadas até a data de emissão.');
+
+        // Texto do certificado
+        const concluido = [...anos].reverse().find(h => h.resultado === 'aprovado' && serieNumero(h.serie_nome));
+        const atual = anos.find(h => h.origem === 'andamento');
+        const nat = separarCidadeUf(a.naturalidade);
+        const naturalidade = a.naturalidade
+            ? `natural de <strong>${esc(nat.cidade)}</strong>${nat.uf ? `, Estado de <strong>${esc(ESTADOS[nat.uf] || nat.uf)}</strong>` : ''}`
+            : 'natural de ______________________';
+        const nascimento = dataLonga(a.data_nascimento);
+        const responsaveis = (r.responsaveis || []);
+        const pais = responsaveis.filter(x => ['mae', 'pai'].includes(x.parentesco));
+        const filiacaoTexto = (pais.length ? pais : responsaveis).map(x => `<strong>${esc(x.nome)}</strong>`).join(' e ')
+            || (a.responsavel ? `<strong>${esc(a.responsavel)}</strong>` : '______________________');
+        const situacao = concluido
+            ? `concluiu o <strong>${serieNumero(concluido.serie_nome)}º ano</strong> do <strong>Ensino Fundamental I</strong>, no ano letivo de <strong>${concluido.ano}</strong>`
+            : atual ? `encontra-se matriculado(a) no <strong>${esc(atual.serie_nome)}</strong>, no ano letivo de <strong>${atual.ano}</strong>`
+                : 'não possui série concluída registrada nesta instituição';
+        const local = `${separarCidadeUf(e.cidade_uf).cidade || ''}, ${dataExtenso()}.`;
+        const assinaturas = `<div class="doc-assinaturas"><div>Secretário(a)</div><div>Diretor(a)</div></div>`;
 
         return {
             html: `
-            ${cabecalho(e, 'Histórico Escolar')}
-            <section class="doc-secao">
-                <h3>Identificação</h3>
-                <div class="doc-dados">
-                    ${campo('Aluno(a)', `<strong>${esc(a.nome)}</strong>`)}
-                    ${campo('Matrícula', esc(a.matricula))}
-                    ${campo('Data de nascimento', data(a.data_nascimento))}
-                    ${campo('CPF', esc(a.cpf))}
-                    ${campo('Filiação / responsáveis', filiacao(r.responsaveis) !== '–' ? filiacao(r.responsaveis) : esc(a.responsavel))}
+            ${cabecalho(e, 'Certificado de Conclusão de Série ou Grau Escolar e Histórico Escolar')}
+            <section class="doc-caixa">
+                <p class="doc-texto" style="margin-top:0">Certificamos que <strong>${esc(a.nome)}</strong>, ${naturalidade}, nascido(a) em <strong>${nascimento || '____/____/________'}</strong>, filho(a) de ${filiacaoTexto}, ${situacao}. Nos termos do artigo 24, inciso VII da Lei de Diretrizes e Bases da Educação Nacional nº 9.394/96, de dezembro de 1996. Conforme Histórico Escolar e observações constantes em anexo.</p>
+                <p style="text-align:center;font-weight:600">${esc(local)}<br>Local e data</p>
+                ${assinaturas}
+            </section>
+            <section class="doc-caixa">
+                <h3 class="doc-caixa-titulo">Critério de apuração do rendimento escolar</h3>
+                ${CRITERIO_APURACAO.map(t => `<p class="doc-paragrafo">${esc(t)}</p>`).join('')}
+            </section>
+            ${assinaturas}
+
+            <div class="doc-quebra"></div>
+            <section class="doc-secao"><div class="doc-rolagem">${quadro}</div></section>
+            <section class="doc-secao"><div class="doc-rolagem">${estabelecimentos}</div></section>
+            <section class="doc-obs-grade">
+                <div class="doc-caixa">
+                    <strong>Observações:</strong>
+                    ${observacoes.length ? observacoes.map(o => `<p class="doc-paragrafo" style="text-indent:0;font-weight:600">${esc(o)}</p>`).join('') : '<p>&nbsp;</p>'}
+                    <p style="text-align:right;font-weight:600;margin-top:24px">${esc(local)}</p>
                 </div>
+                <div class="doc-caixa" style="text-align:center;font-weight:600">Espaço reservado ao Órgão da Secretaria<br>da Educação e do Desporto.</div>
             </section>
-            <section class="doc-secao">
-                <h3>Vida escolar</h3>
-                <div class="doc-rolagem"><table class="doc-tabela">
-                    <thead><tr><th>Ano</th><th>Série/Ano</th><th>Escola</th><th>Cidade/UF</th><th>Dias letivos</th><th>Faltas</th><th>Frequência</th><th>Média</th><th>Resultado</th></tr></thead>
-                    <tbody>${resumo || '<tr><td colspan="9">Nenhum ano registrado.</td></tr>'}</tbody>
-                </table></div>
-            </section>
-            ${disciplinas.length ? `<section class="doc-secao">
-                <h3>Médias finais por disciplina</h3>
-                <div class="doc-rolagem"><table class="doc-tabela">
-                    <thead><tr><th>Disciplina</th>${cab}</tr></thead><tbody>${matriz}</tbody>
-                </table></div>
-                ${anos.some(h => h.origem === 'andamento') ? '<p style="font-size:.8em;color:#666;margin:4px 0 0">* Ano em andamento: média parcial com as notas lançadas até agora.</p>' : ''}
-            </section>` : ''}
-            ${obs ? `<section class="doc-secao"><h3>Observações</h3><ul class="doc-lista">${obs}</ul></section>` : ''}
-            ${rodape(e)}`
+            ${assinaturas}
+            <p class="doc-emissao">Documento emitido pelo sistema escolar em ${new Date().toLocaleString('pt-BR')}.</p>`
         };
     }
 

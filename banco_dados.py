@@ -271,7 +271,7 @@ _CAMPOS_PROFESSOR = ('id', 'nome', 'email', 'cpf', 'data_nascimento', 'celular',
                      'endereco', 'foto', 'data_cadastro')
 _CAMPOS_ALUNO = ('a.id', 'a.nome', 'a.email', 'a.matricula', 'a.cpf', 'a.cpf_responsavel',
                  'a.endereco', 'a.serie_id', 'a.data_nascimento', 'a.responsavel',
-                 'a.telefone', 'a.foto', 'a.situacao', 'a.data_cadastro')
+                 'a.telefone', 'a.foto', 'a.situacao', 'a.naturalidade', 'a.data_cadastro')
 
 
 class BancoDados(AcademicoMixin):
@@ -813,7 +813,7 @@ class BancoDados(AcademicoMixin):
     def adicionar_aluno(self, nome: str, email: str, cpf: str, cpf_responsavel: str, endereco: str,
                         senha: str, serie_id: int, data_nascimento: str = '', responsavel: str = '',
                         telefone: str = '', foto: Optional[str] = None,
-                        permitir_excedente: bool = False) -> Dict[str, Any]:
+                        permitir_excedente: bool = False, naturalidade: str = '') -> Dict[str, Any]:
         """Cadastra o aluno e já o matricula na turma. Retorna {'id', 'matricula'}."""
         try:
             with self.transacao() as t:
@@ -823,11 +823,12 @@ class BancoDados(AcademicoMixin):
                 matricula = self.gerar_matricula(t)
                 aluno_id = t.inserir(
                     '''INSERT INTO alunos (nome, email, matricula, cpf, cpf_responsavel, endereco, senha,
-                                           serie_id, data_nascimento, responsavel, telefone, foto, situacao)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo')''',
+                                           serie_id, data_nascimento, responsavel, telefone, foto, situacao,
+                                           naturalidade)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', ?)''',
                     (nome, _nulo(email) and email.lower(), matricula, _nulo(cpf), _nulo(cpf_responsavel),
                      _nulo(endereco), self.hash_senha(senha), serie_id, _nulo(data_nascimento),
-                     _nulo(responsavel), _nulo(telefone), foto))
+                     _nulo(responsavel), _nulo(telefone), foto, _nulo(naturalidade)))
                 self._criar_matricula(t, aluno_id, turma, 'matricula', permitir_excedente)
                 if _nulo(responsavel):
                     self._vincular_responsavel(t, aluno_id, {'nome': responsavel, 'cpf': cpf_responsavel,
@@ -839,13 +840,14 @@ class BancoDados(AcademicoMixin):
 
     def atualizar_aluno(self, aluno_id: int, nome=None, email=None, cpf=None, cpf_responsavel=None,
                         endereco=None, serie_id=None, data_nascimento=None, responsavel=None,
-                        telefone=None, senha=None, foto=None, permitir_excedente: bool = False) -> bool:
+                        telefone=None, senha=None, foto=None, permitir_excedente: bool = False,
+                        naturalidade=None) -> bool:
         campos, valores = [], []
         for coluna, valor, obrigatorio in (
                 ('nome', nome, True), ('email', email, False), ('cpf', cpf, True),
                 ('cpf_responsavel', cpf_responsavel, False), ('endereco', endereco, False),
                 ('data_nascimento', data_nascimento, False), ('responsavel', responsavel, False),
-                ('telefone', telefone, False), ('foto', foto, True)):
+                ('telefone', telefone, False), ('foto', foto, True), ('naturalidade', naturalidade, False)):
             if valor is None or (obrigatorio and not _nulo(valor)):
                 continue
             campos.append(f'{coluna} = ?')
@@ -1118,7 +1120,8 @@ class BancoDados(AcademicoMixin):
                 return False
             dados = {k: aluno[k] for k in ('id', 'nome', 'email', 'matricula', 'cpf', 'cpf_responsavel',
                                            'endereco', 'senha', 'serie_id', 'data_nascimento',
-                                           'responsavel', 'telefone', 'foto', 'situacao', 'data_cadastro')}
+                                           'responsavel', 'telefone', 'foto', 'situacao', 'naturalidade',
+                                           'data_cadastro')}
             dados['motivo_exclusao'] = motivo
             self._inserir_morto(t, 'alunos_mortos', dados, 'aluno_id')
             t.executar("UPDATE matriculas SET status = 'arquivado' WHERE aluno_id = ? AND status = 'cursando'",
@@ -1164,12 +1167,12 @@ class BancoDados(AcademicoMixin):
                 t.executar(
                     '''INSERT INTO alunos (id, nome, email, matricula, cpf, cpf_responsavel, endereco, senha,
                                            serie_id, data_nascimento, responsavel, telefone, foto,
-                                           situacao, data_cadastro)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                                           situacao, data_cadastro, naturalidade)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     (aluno_id, aluno['nome'], aluno['email'], aluno['matricula'], aluno['cpf'],
                      aluno['cpf_responsavel'], aluno['endereco'], aluno['senha'], aluno['serie_id'],
                      aluno['data_nascimento'], aluno['responsavel'], aluno['telefone'], aluno['foto'],
-                     aluno.get('situacao') or 'ativo', aluno['data_cadastro']))
+                     aluno.get('situacao') or 'ativo', aluno['data_cadastro'], aluno.get('naturalidade')))
                 self._ajustar_sequencia(t, 'alunos')
                 t.executar("UPDATE matriculas SET status = 'cursando' WHERE aluno_id = ? AND status = 'arquivado'",
                            (aluno_id,))

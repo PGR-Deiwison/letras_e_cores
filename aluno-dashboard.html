@@ -348,6 +348,7 @@
                 <h1 id="nomeAluno">Seu Dashboard</h1>
                 <p id="serieName">Acompanhe suas atividades, frequência e notas</p>
             </div>
+            <button class="logout-btn" type="button" onclick="abrirTrocaSenha()" style="background:#6c757d; margin-right:6px;">🔑 Senha</button>
             <button class="logout-btn" onclick="logout()">Sair</button>
         </div>
 
@@ -355,6 +356,8 @@
             <button class="tab-btn active" onclick="abrirAba('atividades')">📋 Atividades</button>
             <button class="tab-btn" onclick="abrirAba('frequencia')">📅 Frequência</button>
             <button class="tab-btn" onclick="abrirAba('notas')">📊 Notas</button>
+            <button class="tab-btn" onclick="Documentos.abrir('ficha', obterDadosUsuario().id)">📄 Minha Ficha</button>
+            <button class="tab-btn" onclick="Documentos.abrir('boletim', obterDadosUsuario().id)">📋 Boletim</button>
         </div>
 
         <!-- Aba Atividades -->
@@ -384,10 +387,24 @@
 
     <footer>
         <p>&copy; 2026 Centro Educacional Letras & Cores. Todos os direitos reservados.</p>
+        <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600; color: inherit;">EVLux Digital</a></p>
     </footer>
+    <script src="documentos.js"></script>
 
     <script>
         const API_URL = window.location.origin + '/api';
+
+        function escaparHtml(valor) {
+            return (valor == null ? '' : String(valor))
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // 'AAAA-MM-DD' como data local (new Date('AAAA-MM-DD') usa UTC e mostra um dia a menos no Brasil)
+        function dataLocal(valor) {
+            const m = String(valor || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+            return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+        }
         function obterToken() {
             return localStorage.getItem('access_token');
         }
@@ -468,15 +485,17 @@
                         html = `<div class="empty-state"><p>Nenhuma atividade no momento</p></div>`;
                     } else {
                         atividades.forEach(ativ => {
-                            const dataEntrega = ativ.data_entrega ? new Date(ativ.data_entrega).toLocaleDateString('pt-BR') : 'Sem data';
-                            const dataAtrasada = ativ.data_entrega && new Date(ativ.data_entrega) < new Date() ? '🔴 ATRASADA' : '';
+                            const entrega = dataLocal(ativ.data_entrega);
+                            const dataEntrega = entrega ? entrega.toLocaleDateString('pt-BR') : 'Sem data';
+                            const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+                            const dataAtrasada = entrega && entrega < hoje ? '🔴 ATRASADA' : '';
 
                             html += `
                                 <div class="card">
-                                    <div class="card-title">${ativ.titulo} ${dataAtrasada}</div>
-                                    <div class="card-subtitle">Prof. ${ativ.professor}</div>
+                                    <div class="card-title">${escaparHtml(ativ.titulo)} ${dataAtrasada}</div>
+                                    <div class="card-subtitle">Prof. ${escaparHtml(ativ.professor)}</div>
                                     <div class="card-content">
-                                        <p>${ativ.descricao || 'Sem descrição'}</p>
+                                        <p>${escaparHtml(ativ.descricao || 'Sem descrição')}</p>
                                         <small>Entrega: ${dataEntrega}</small>
                                     </div>
                                 </div>
@@ -662,8 +681,8 @@
                             <div class="disciplina-card">
                                 <div class="disciplina-header">
                                     <div>
-                                        <div class="disciplina-nome">${disciplina}</div>
-                                        <div class="professor-nome">Prof. ${nota.professor_nome}</div>
+                                        <div class="disciplina-nome">${escaparHtml(disciplina)}</div>
+                                        <div class="professor-nome">Prof. ${escaparHtml(nota.professor_nome)}</div>
                                     </div>
                                 </div>
 
@@ -678,7 +697,7 @@
 
                                 ${nota.observacao ? `
                                     <div style="margin-top: 10px; padding: 10px; background: #f0f0f0; border-radius: 4px;">
-                                        <strong>📌 Observação:</strong> ${nota.observacao}
+                                        <strong>📌 Observação:</strong> ${escaparHtml(nota.observacao)}
                                     </div>
                                 ` : ''}
                             </div>
@@ -698,5 +717,6 @@
             carregarNotasPorBimestre(1);
         }
     </script>
+    <script src="senha.js"></script>
 </body>
 </html>

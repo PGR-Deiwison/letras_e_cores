@@ -305,66 +305,64 @@
             border-left: 4px solid #4299e1;
         }
         
-        .documento-template {
-            background: white;
-            border: 1px solid #ddd;
-            padding: 40px;
-            margin-top: 20px;
-            min-height: 400px;
-            page-break-inside: avoid;
-        }
-        
-        .documento-template h2 {
-            text-align: center;
-            color: var(--cor-primaria);
-            margin-bottom: 20px;
-        }
-        
-        .btn-print {
-            background: #4299e1;
-            color: white;
-            margin-top: 15px;
-        }
-        
-        .btn-print:hover {
-            background: #3182ce;
-        }
-        
-        @media print {
-            body {
-                background: white;
-            }
-            
-            .nav-tabs,
-            .form-section:first-child,
-            .btn,
-            header {
-                display: none;
-            }
-            
-            .main-content {
-                box-shadow: none;
-                padding: 0;
-            }
+        .botoes-documentos {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
         }
         
         @media (max-width: 768px) {
+            body {
+                padding: 8px;
+            }
+            
+            header {
+                flex-direction: column;
+                text-align: center;
+                gap: 10px;
+                padding: 16px;
+            }
+            
+            .main-content {
+                padding: 14px;
+            }
+            
             .form-row,
             .form-row-3 {
                 grid-template-columns: 1fr;
             }
             
             .stats-grid {
-                grid-template-columns: 1fr;
+                grid-template-columns: repeat(2, 1fr);
             }
             
-            header {
-                flex-direction: column;
-                text-align: center;
-            }
-            
+            /* Abas roláveis na horizontal em vez de quebrar a página */
             .nav-tabs {
-                flex-wrap: wrap;
+                flex-wrap: nowrap;
+                overflow-x: auto;
+                -webkit-overflow-scrolling: touch;
+            }
+            
+            .nav-tabs button {
+                flex: 0 0 auto;
+                padding: 10px 14px;
+            }
+            
+            /* Tabelas largas rolam dentro do cartão */
+            table {
+                display: block;
+                overflow-x: auto;
+                white-space: nowrap;
+                -webkit-overflow-scrolling: touch;
+            }
+            
+            .botoes-documentos .btn,
+            .form-section > .btn {
+                width: 100%;
+            }
+            
+            input, select, textarea, button {
+                font-size: 16px; /* evita zoom automático no iOS */
             }
         }
     </style>
@@ -375,6 +373,7 @@
             <h1>🎓 Painel Administrativo</h1>
             <div class="user-info">
                 <p>Bem-vindo, <strong id="nome-admin">Administrador</strong></p>
+                <button class="btn-logout" type="button" onclick="abrirTrocaSenha()" style="background:#6c757d; margin-right:6px;">🔑 Senha</button>
                 <button class="btn-logout" onclick="logout()">Sair</button>
             </div>
         </header>
@@ -382,8 +381,8 @@
         <!-- SEÇÃO DE BUSCA -->
         <div style="background: white; padding: 20px; border-radius: 10px; margin-bottom: 30px; box-shadow: 0 4px 15px rgba(0,0,0,0.1);">
             <h2 style="color: var(--cor-primaria); margin-bottom: 15px;">🔍 Buscar Aluno ou Professor</h2>
-            <div style="display: flex; gap: 10px; margin-bottom: 20px;">
-                <input type="text" id="buscaInput" placeholder="Digite o nome ou matrícula..." style="flex: 1; padding: 12px; border: 1px solid #ddd; border-radius: 5px; font-size: 1em;">
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px;">
+                <input type="text" id="buscaInput" placeholder="Digite o nome ou matrícula..." style="flex: 1 1 220px; min-width: 0; padding: 12px; border: 1px solid #ddd; border-radius: 5px; font-size: 1em;">
                 <button onclick="realizarBusca()" class="btn btn-primary" style="padding: 12px 30px;">Buscar</button>
                 <button onclick="limparBusca()" class="btn btn-secondary" style="padding: 12px 30px;">Limpar</button>
             </div>
@@ -546,6 +545,13 @@
                         
                         <div class="form-row">
                             <div class="form-group">
+                                <label>Naturalidade (cidade/UF onde nasceu)</label>
+                                <input type="text" id="aluno-naturalidade" placeholder="Ex.: Maceió/AL" maxlength="100">
+                            </div>
+                        </div>
+                        
+                        <div class="form-row">
+                            <div class="form-group">
                                 <label>Responsável</label>
                                 <input type="text" id="aluno-responsavel">
                             </div>
@@ -654,25 +660,22 @@
             
             <!-- ABA: SECRETARIA -->
             <div id="secretaria" class="tab-pane">
-                <div class="nav-tabs" style="margin-bottom: 20px; margin-top: -20px;">
-                    <button onclick="mostrarDocumento('declaracao')" style="padding: 8px 15px; font-size: 0.9em;">📄 Declaração</button>
-                    <button onclick="mostrarDocumento('boletim')" style="padding: 8px 15px; font-size: 0.9em;">📋 Boletim</button>
-                    <button onclick="mostrarDocumento('historico')" style="padding: 8px 15px; font-size: 0.9em;">📚 Histórico</button>
-                </div>
-                
-                <div id="doc-declaracao" class="form-section" style="display: block;">
-                    <h3>Gerar Declaração</h3>
+                <div class="form-section">
+                    <h3>Emitir documentos</h3>
+                    <p style="color: #666; margin-bottom: 15px;">
+                        Os documentos saem com a logo e os dados da escola e são preenchidos automaticamente com as notas
+                        e faltas lançadas pelos professores. Eles abrem numa nova aba, prontos para imprimir ou salvar em PDF.
+                    </p>
                     <div class="form-row">
                         <div class="form-group">
-                            <label>Selecione o Aluno *</label>
-                            <select id="decl-aluno" required>
+                            <label for="doc-aluno">Aluno *</label>
+                            <select id="doc-aluno" required>
                                 <option value="">Carregando...</option>
                             </select>
                         </div>
                         <div class="form-group">
-                            <label>Tipo de Declaração *</label>
-                            <select id="decl-tipo" required>
-                                <option value="">Selecione um tipo</option>
+                            <label for="decl-tipo">Modelo de declaração</label>
+                            <select id="decl-tipo">
                                 <option value="matricula">Declaração de Matrícula</option>
                                 <option value="frequencia">Declaração de Frequência</option>
                                 <option value="conclusao">Declaração de Conclusão</option>
@@ -680,47 +683,13 @@
                             </select>
                         </div>
                     </div>
-                    <button class="btn btn-primary" onclick="gerarDeclaracao()">Gerar Declaração</button>
-                    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
-                </div>
-                
-                <div id="doc-boletim" class="form-section" style="display: none;">
-                    <h3>Gerar Boletim</h3>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Selecione o Aluno *</label>
-                            <select id="boletim-aluno" required>
-                                <option value="">Carregando...</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label>Bimestre *</label>
-                            <select id="boletim-bimestre" required>
-                                <option value="">Selecione</option>
-                                <option value="1">1º Bimestre</option>
-                                <option value="2">2º Bimestre</option>
-                                <option value="3">3º Bimestre</option>
-                                <option value="4">4º Bimestre</option>
-                            </select>
-                        </div>
+                    <div class="botoes-documentos">
+                        <button class="btn btn-primary" onclick="emitirDocumento('ficha')">📄 Ficha Individual</button>
+                        <button class="btn btn-primary" onclick="emitirDocumento('boletim')">📋 Boletim</button>
+                        <button class="btn btn-primary" onclick="emitirDocumento('historico')">📚 Histórico Escolar</button>
+                        <button class="btn btn-primary" onclick="emitirDocumento('declaracao')">📝 Declaração</button>
                     </div>
-                    <button class="btn btn-primary" onclick="gerarBoletim()">Gerar Boletim</button>
-                    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
                 </div>
-                
-                <div id="doc-historico" class="form-section" style="display: none;">
-                    <h3>Gerar Histórico Escolar</h3>
-                    <div class="form-group">
-                        <label>Selecione o Aluno *</label>
-                        <select id="historico-aluno" required>
-                            <option value="">Carregando...</option>
-                        </select>
-                    </div>
-                    <button class="btn btn-primary" onclick="gerarHistorico()">Gerar Histórico</button>
-                    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimir</button>
-                </div>
-                
-                <div id="documento-preview"></div>
             </div>
             
             <!-- ABA: USUÁRIOS (somente administrador) -->
@@ -762,6 +731,16 @@
                 <div class="form-section">
                     <h3>Usuários Cadastrados</h3>
                     <div id="lista-usuarios" style="margin-top: 20px;"><p style="color: #999;">Carregando...</p></div>
+                </div>
+                <div class="form-section">
+                    <h3>💾 Cópia de segurança</h3>
+                    <p style="color: #666; margin-bottom: 10px;">Baixa todos os dados do sistema (sem as senhas) num arquivo JSON. Guarde o arquivo num local seguro, fora do servidor, pelo menos uma vez por semana.</p>
+                    <button class="btn btn-primary" type="button" onclick="baixarBackup()">Baixar cópia dos dados</button>
+                </div>
+                <div class="form-section">
+                    <h3>📜 Registro de atividades (auditoria)</h3>
+                    <p style="color: #666; margin-bottom: 10px;">Últimas ações feitas no sistema: logins, tentativas que falharam, cadastros, exclusões e alterações.</p>
+                    <div id="lista-auditoria" style="margin-top: 10px; overflow-x: auto;"><p style="color: #999;">Carregando...</p></div>
                 </div>
             </div>
 
@@ -831,10 +810,42 @@
         };
         const ROTULO_PAPEL = { administrador: 'Administrador', secretaria: 'Secretaria', coordenador: 'Coordenação' };
 
+        // Escapa texto para uso em HTML, inclusive dentro de atributos (aspas simples e duplas)
         function escaparHtml(valor) {
-            const div = document.createElement('div');
-            div.textContent = valor == null ? '' : String(valor);
-            return div.innerHTML;
+            return (valor == null ? '' : String(valor))
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // Argumento de texto seguro para onclick="funcao(...)": vira um literal JS e depois é escapado para o atributo
+        function jsArg(valor) {
+            return escaparHtml(JSON.stringify(valor == null ? '' : String(valor)));
+        }
+
+        // Datas 'AAAA-MM-DD' são lidas como UTC pelo navegador e aparecem com um dia a menos no Brasil
+        function dataBR(valor) {
+            if (!valor) return '-';
+            const m = String(valor).match(/^(\d{4})-(\d{2})-(\d{2})/);
+            return m ? `${m[3]}/${m[2]}/${m[1]}` : escaparHtml(valor);
+        }
+
+        // Fotos de alunos exigem login: são baixadas com o token e exibidas como blob
+        const FOTO_VAZIA = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3C/svg%3E';
+        const CACHE_FOTOS = {};
+        async function carregarFotosProtegidas(raiz) {
+            const imagens = (raiz || document).querySelectorAll('img[data-foto]');
+            for (const img of imagens) {
+                const nome = img.getAttribute('data-foto');
+                img.removeAttribute('data-foto');
+                try {
+                    if (!CACHE_FOTOS[nome]) {
+                        const resposta = await fetchComToken(`/fotos_alunos/${encodeURIComponent(nome)}`);
+                        if (!resposta.ok) continue;
+                        CACHE_FOTOS[nome] = URL.createObjectURL(await resposta.blob());
+                    }
+                    img.src = CACHE_FOTOS[nome];
+                } catch (e) { /* mantém a imagem padrão */ }
+            }
         }
 
         let PAPEL_ATUAL = null;
@@ -883,6 +894,50 @@
         
         // ===== USUÁRIOS ADMINISTRATIVOS (somente administrador) =====
         
+        async function carregarAuditoria() {
+            const alvo = document.getElementById('lista-auditoria');
+            const response = await fetchComToken(`${API_URL}/auditoria?limite=200`);
+            if (!response.ok) {
+                alvo.innerHTML = '<p style="color: #999;">Não foi possível carregar o registro de atividades</p>';
+                return;
+            }
+            const registros = await response.json();
+            if (!registros.length) {
+                alvo.innerHTML = '<p style="color: #999;">Nenhuma atividade registrada</p>';
+                return;
+            }
+            const celula = 'padding: 6px 8px; border: 1px solid #ddd; font-size: 0.9em;';
+            const linhas = registros.map(r => `<tr>
+                <td style="${celula} white-space: nowrap;">${escaparHtml(r.data_registro || '')}</td>
+                <td style="${celula}">${escaparHtml(r.usuario_tipo || '-')}${r.usuario_id ? ' #' + escaparHtml(r.usuario_id) : ''}</td>
+                <td style="${celula}">${escaparHtml(r.acao)}</td>
+                <td style="${celula}">${escaparHtml([r.entidade, r.entidade_id].filter(Boolean).join(' #'))}</td>
+                <td style="${celula}">${escaparHtml(r.detalhes || '')}</td>
+                <td style="${celula}">${escaparHtml(r.ip || '')}</td></tr>`).join('');
+            alvo.innerHTML = `<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;">
+                <th style="${celula}">Data (UTC)</th><th style="${celula}">Usuário</th><th style="${celula}">Ação</th>
+                <th style="${celula}">Registro</th><th style="${celula}">Detalhes</th><th style="${celula}">IP</th>
+                </tr></thead><tbody>${linhas}</tbody></table>`;
+        }
+
+        async function baixarBackup() {
+            const response = await fetchComToken(`${API_URL}/backup`);
+            if (!response.ok) {
+                alert('❌ Não foi possível gerar a cópia de segurança');
+                return;
+            }
+            const blob = await response.blob();
+            const disposicao = response.headers.get('Content-Disposition') || '';
+            const nome = (disposicao.match(/filename=([^;]+)/) || [])[1] || 'backup-letras-e-cores.json';
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = nome.trim();
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }
+
         async function carregarUsuarios() {
             const alvo = document.getElementById('lista-usuarios');
             const response = await fetchComToken(`${API_URL}/usuarios`);
@@ -1032,9 +1087,9 @@
                     resultados.alunos.forEach(aluno => {
                         html += `<tr style="cursor: pointer; hover: background: #f5f5f5;" onclick="abrirDetalhesAluno(${aluno.id})">
                             <td style="padding: 12px; border: 1px solid #ddd;">
-                                <img src="${aluno.foto ? `/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"%3E%3Crect fill=\"%23ddd\" width=\"100\" height=\"100\"/%3E%3C/svg%3E'}" alt="Foto" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 10px;">
-                                <strong style="color: var(--cor-primaria); cursor: pointer; text-decoration: underline;">${aluno.nome}</strong>
-                                <br><small style="color: #666;">Matrícula: ${aluno.matricula}</small>
+                                <img src="${FOTO_VAZIA}" ${aluno.foto ? `data-foto="${escaparHtml(aluno.foto)}"` : ''} alt="Foto" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 10px;">
+                                <strong style="color: var(--cor-primaria); cursor: pointer; text-decoration: underline;">${escaparHtml(aluno.nome)}</strong>
+                                <br><small style="color: #666;">Matrícula: ${escaparHtml(aluno.matricula)}</small>
                             </td>
                         </tr>`;
                     });
@@ -1050,8 +1105,8 @@
                     resultados.professores.forEach(prof => {
                         html += `<tr>
                             <td style="padding: 12px; border: 1px solid #ddd;">
-                                <strong>${prof.nome}</strong>
-                                <br><small style="color: #666;">Email: ${prof.email}</small>
+                                <strong>${escaparHtml(prof.nome)}</strong>
+                                <br><small style="color: #666;">Email: ${escaparHtml(prof.email)}</small>
                             </td>
                         </tr>`;
                     });
@@ -1062,6 +1117,7 @@
             
             div.innerHTML = html;
             div.style.display = 'block';
+            carregarFotosProtegidas(div);
         }
         
         // Função para abrir detalhes completos do aluno
@@ -1107,43 +1163,43 @@
                     <table style="width: 100%; border-collapse: collapse;">
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; width: 50%; font-weight: bold;">Nome:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.nome}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.nome)}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Matrícula:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.matricula}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.matricula)}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Turma:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.serie_nome || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.serie_nome || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Data de Nascimento:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.data_nascimento ? new Date(aluno.data_nascimento).toLocaleDateString('pt-BR') : '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${dataBR(aluno.data_nascimento)}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Responsável:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.responsavel || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.responsavel || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Telefone:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.telefone || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.telefone || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Email:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.email || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.email || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">CPF:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.cpf || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.cpf || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Endereço:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.endereco || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.endereco || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Data de Cadastro:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.data_cadastro ? new Date(aluno.data_cadastro).toLocaleDateString('pt-BR') : '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${dataBR(aluno.data_cadastro)}</td>
                         </tr>
                     </table>
                 </div>
@@ -1231,7 +1287,7 @@
                 `;
                 
                 frequencia.forEach(freq => {
-                    const data = new Date(freq.data).toLocaleDateString('pt-BR');
+                    const data = dataBR(freq.data);
                     let status;
                     if (freq.presente) {
                         status = '<span style="color: green; font-weight: bold;">✓ Presente</span>';
@@ -1245,7 +1301,7 @@
                     html += `<tr>
                         <td style="padding: 8px; border: 1px solid #ddd;">${data}</td>
                         <td style="padding: 8px; border: 1px solid #ddd;">${status}</td>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${freq.observacao || '-'}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(freq.observacao || '-')}</td>
                     </tr>`;
                 });
                 
@@ -1278,11 +1334,11 @@
                     else corNota = 'background: #ffcdd2;';
                     
                     html += `<tr>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${nota.disciplina}</td>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${nota.professor_nome || '-'}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(nota.disciplina)}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(nota.professor_nome || '-')}</td>
                         <td style="padding: 8px; border: 1px solid #ddd;">Bimestre ${nota.bimestre}</td>
                         <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold; ${corNota}">${nota.nota.toFixed(1)}</td>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${nota.observacao || '-'}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(nota.observacao || '-')}</td>
                     </tr>`;
                 });
                 
@@ -1318,7 +1374,7 @@
             if (aba === 'alunos') carregarAlunos();
             if (aba === 'series') carregarSeries();
             if (aba === 'disciplinas') carregarDisciplinas();
-            if (aba === 'usuarios') carregarUsuarios();
+            if (aba === 'usuarios') { carregarUsuarios(); carregarAuditoria(); }
             if (aba === 'ano-letivo') carregarAnoLetivo();
             if (aba === 'rematricula') carregarRematricula();
             if (aba === 'ficha') carregarFicha();
@@ -1394,6 +1450,14 @@
                         <div class="form-group">
                             <label>CPF do Responsável</label>
                             <input type="text" id="edit-cpf-responsavel" class="form-input" placeholder="000.000.000-00">
+                        </div>
+                        <div class="form-group">
+                            <label>Data de Nascimento</label>
+                            <input type="date" id="edit-data-nascimento" class="form-input">
+                        </div>
+                        <div class="form-group">
+                            <label>Naturalidade (cidade/UF onde nasceu)</label>
+                            <input type="text" id="edit-naturalidade" class="form-input" placeholder="Ex.: Maceió/AL" maxlength="100">
                         </div>
                         <div class="form-group">
                             <label>Endereço</label>
@@ -1525,7 +1589,7 @@
                             turmasHtml = '<div style="display: flex; flex-wrap: wrap; gap: 10px;">';
                             turmasAtuais.forEach(turma => {
                                 turmasHtml += `<div style="background: #e8f5e9; padding: 8px 12px; border-radius: 20px; display: flex; align-items: center; gap: 8px;">
-                                    <span>${turma.nome}</span>
+                                    <span>${escaparHtml(turma.nome)}</span>
                                     <button type="button" onclick="removerTurmaProfessor(${id}, ${turma.id})" style="background: #f44336; color: white; border: none; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 12px;">×</button>
                                 </div>`;
                             });
@@ -1548,7 +1612,7 @@
                         let selectHtml = '<option value="">Selecione uma turma</option>';
                         allSeries.forEach(serie => {
                             if (!serieIds.includes(serie.id)) {
-                                selectHtml += `<option value="${serie.id}">${serie.nome}</option>`;
+                                selectHtml += `<option value="${serie.id}">${escaparHtml(serie.nome)}</option>`;
                             }
                         });
                         
@@ -1581,7 +1645,7 @@
                         const turmaAtual = allSeries.find(s => s.id === item.serie_id);
                         let selectHtml = '<option value="">Manter turma atual</option>';
                         allSeries.filter(s => !turmaAtual || s.ano_letivo_id === turmaAtual.ano_letivo_id).forEach(serie => {
-                            selectHtml += `<option value="${serie.id}">${serie.nome}</option>`;
+                            selectHtml += `<option value="${serie.id}">${escaparHtml(serie.nome)}</option>`;
                         });
                         
                         serieNovaSelect.innerHTML = selectHtml;
@@ -1618,6 +1682,9 @@
                 }
                 if (document.getElementById('edit-matricula')) {
                     document.getElementById('edit-matricula').value = item.matricula || '';
+                }
+                if (document.getElementById('edit-naturalidade')) {
+                    document.getElementById('edit-naturalidade').value = item.naturalidade || '';
                 }
                 if (document.getElementById('edit-responsavel')) {
                     document.getElementById('edit-responsavel').value = item.responsavel || '';
@@ -1676,7 +1743,9 @@
                         endereco: document.getElementById('edit-endereco').value,
                         senha: document.getElementById('edit-senha').value,
                         responsavel: document.getElementById('edit-responsavel').value,
-                        telefone: document.getElementById('edit-telefone').value
+                        telefone: document.getElementById('edit-telefone').value,
+                        data_nascimento: document.getElementById('edit-data-nascimento').value,
+                        naturalidade: document.getElementById('edit-naturalidade').value
                     };
                     
                     // Adicionar serie_id se foi selecionada uma mudança de turma
@@ -1756,8 +1825,8 @@
                 if (data.professores && data.professores.length > 0) {
                     htmlProfs = '<table style="width: 100%; border-collapse: collapse; margin-top: 10px;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Nome</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Email</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Data Exclusão</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Ações</th></tr></thead><tbody>';
                     data.professores.forEach(prof => {
-                        const dataExclusao = prof.data_exclusao ? new Date(prof.data_exclusao).toLocaleDateString('pt-BR') : '-';
-                        htmlProfs += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${prof.nome}</td><td style="padding: 10px; border: 1px solid #ddd;">${prof.email}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarProfessor(${prof.id}, '${prof.nome}')" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
+                        const dataExclusao = dataBR(prof.data_exclusao);
+                        htmlProfs += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(prof.nome)}</td><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(prof.email)}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarProfessor(${prof.id}, ${jsArg(prof.nome)})" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
                     });
                     htmlProfs += '</tbody></table>';
                 } else {
@@ -1770,8 +1839,8 @@
                 if (data.alunos && data.alunos.length > 0) {
                     htmlAlunos = '<table style="width: 100%; border-collapse: collapse; margin-top: 10px;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Nome</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Matrícula</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Data Exclusão</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Ações</th></tr></thead><tbody>';
                     data.alunos.forEach(aluno => {
-                        const dataExclusao = aluno.data_exclusao ? new Date(aluno.data_exclusao).toLocaleDateString('pt-BR') : '-';
-                        htmlAlunos += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${aluno.nome}</td><td style="padding: 10px; border: 1px solid #ddd;">${aluno.matricula}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarAluno(${aluno.id}, '${aluno.nome}')" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
+                        const dataExclusao = dataBR(aluno.data_exclusao);
+                        htmlAlunos += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.nome)}</td><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.matricula)}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarAluno(${aluno.id}, ${jsArg(aluno.nome)})" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
                     });
                     htmlAlunos += '</tbody></table>';
                 } else {
@@ -1840,7 +1909,7 @@
                 const selectDisciplinas = document.getElementById('select-disciplinas');
                 let html = '';
                 data.forEach(disc => {
-                    html += `<label><input type="checkbox" value="${disc.id}" name="disciplinas"> ${disc.nome}</label>`;
+                    html += `<label><input type="checkbox" value="${disc.id}" name="disciplinas"> ${escaparHtml(disc.nome)}</label>`;
                 });
                 selectDisciplinas.innerHTML = html || '<p style="color:#999;">Nenhuma disciplina cadastrada</p>';
                 
@@ -1850,7 +1919,7 @@
                 // Listar disciplinas
                 let tableHtml = '<table><thead><tr><th>Disciplina</th><th>Descrição</th><th>Ações</th></tr></thead><tbody>';
                 data.forEach(disc => {
-                    tableHtml += `<tr><td>${disc.nome}</td><td>${disc.descricao || '-'}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Disciplina', ${disc.id}, '${disc.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirDisciplina(${disc.id}, '${disc.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    tableHtml += `<tr><td>${escaparHtml(disc.nome)}</td><td>${escaparHtml(disc.descricao || '-')}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Disciplina', ${disc.id}, ${jsArg(disc.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirDisciplina(${disc.id}, ${jsArg(disc.nome)})" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-disciplinas').innerHTML = tableHtml;
@@ -1892,7 +1961,7 @@
                 // Listar séries
                 let tableHtml = '<table><thead><tr><th>Turma</th><th>Ano letivo</th><th>Nível</th><th>Turno</th><th>Sala</th><th>Ocupação</th><th>Ações</th></tr></thead><tbody>';
                 data.forEach(serie => {
-                    tableHtml += `<tr><td>${escaparHtml(serie.nome)}</td><td>${serie.ano} <small>(${ROTULO_STATUS_ANO[serie.ano_letivo_status] || '-'})</small></td><td>${escaparHtml(serie.nivel_nome || '— definir —')}</td><td>${ROTULO_TURNO[serie.turno] || '-'}</td><td>${escaparHtml(serie.sala || '-')}</td><td>${serie.ocupacao}${serie.vagas ? ' / ' + serie.vagas : ''}</td><td>${linksPedagogicos(serie)}<button class="btn btn-secondary" onclick="abrirModalEdicao('Turma', ${serie.id}, '${serie.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirSerie(${serie.id}, '${serie.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    tableHtml += `<tr><td>${escaparHtml(serie.nome)}</td><td>${serie.ano} <small>(${ROTULO_STATUS_ANO[serie.ano_letivo_status] || '-'})</small></td><td>${escaparHtml(serie.nivel_nome || '— definir —')}</td><td>${ROTULO_TURNO[serie.turno] || '-'}</td><td>${escaparHtml(serie.sala || '-')}</td><td>${escaparHtml(serie.ocupacao)}${serie.vagas ? ' / ' + serie.vagas : ''}</td><td>${linksPedagogicos(serie)}<button class="btn btn-secondary" onclick="abrirModalEdicao('Turma', ${serie.id}, ${jsArg(serie.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirSerie(${serie.id}, ${jsArg(serie.nome)})" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-series').innerHTML = tableHtml;
@@ -1928,10 +1997,10 @@
                     }
                     
                     const nomeTurmas = turmas.length > 0 
-                        ? turmas.map(t => `${t.nome} (${t.ano})`).join(', ')
+                        ? turmas.map(t => `${escaparHtml(t.nome)} (${t.ano})`).join(', ')
                         : '-';
                     
-                    html += `<tr><td>${prof.nome}</td><td>${nomeTurmas}</td><td>${prof.celular || '-'}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Professor', ${prof.id}, '${prof.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirProfessor(${prof.id}, '${prof.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    html += `<tr><td>${escaparHtml(prof.nome)}</td><td>${nomeTurmas}</td><td>${escaparHtml(prof.celular || '-')}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Professor', ${prof.id}, ${jsArg(prof.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirProfessor(${prof.id}, ${jsArg(prof.nome)})" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 }
                 
                 html += '</tbody></table>';
@@ -1954,12 +2023,13 @@
                 document.getElementById('stat-alunos').textContent = data.length;
                 
                 // Preencher selects
-                const selects = ['decl-aluno', 'boletim-aluno', 'historico-aluno'];
+                const selects = ['doc-aluno'];
                 selects.forEach(selectId => {
                     const select = document.getElementById(selectId);
                     let html = '<option value="">Selecione um aluno</option>';
                     data.forEach(aluno => {
-                        html += `<option value="${aluno.id}">${aluno.nome}</option>`;
+                        const turma = aluno.serie_nome ? ` – ${escaparHtml(aluno.serie_nome)}` : '';
+                        html += `<option value="${aluno.id}">${escaparHtml(aluno.nome)}${turma}</option>`;
                     });
                     select.innerHTML = html;
                 });
@@ -1967,24 +2037,25 @@
                 // Listar alunos com fotos
                 let tableHtml = '<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Foto</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Nome</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Matrícula</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Turma</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Responsável</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Celular</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Ações</th></tr></thead><tbody>';
                 data.forEach(aluno => {
-                    const fotoUrl = aluno.foto ? `/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50" y="55" font-size="14" fill="%23999" text-anchor="middle" dominant-baseline="middle"%3ESem foto%3C/text%3E%3C/svg%3E';
+                    const fotoUrl = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50" y="55" font-size="14" fill="%23999" text-anchor="middle" dominant-baseline="middle"%3ESem foto%3C/text%3E%3C/svg%3E';
                     tableHtml += `<tr>
                         <td style="padding: 10px; border: 1px solid #ddd; text-align: center;">
-                            <img src="${fotoUrl}" alt="${aluno.nome}" style="width: 50px; height: 50px; border-radius: 5px; object-fit: cover;">
+                            <img src="${fotoUrl}" ${aluno.foto ? `data-foto="${escaparHtml(aluno.foto)}"` : ''} alt="${escaparHtml(aluno.nome)}" style="width: 50px; height: 50px; border-radius: 5px; object-fit: cover;">
                         </td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.nome}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.matricula}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.serie_nome || '-'}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.responsavel || '-'}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.telefone || '-'}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.nome)}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.matricula)}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.serie_nome || '-')}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.responsavel || '-')}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.telefone || '-')}</td>
                         <td style="padding: 10px; border: 1px solid #ddd;">
-                            <button class="btn btn-secondary" onclick="abrirModalEdicao('Aluno', ${aluno.id}, '${aluno.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">Editar</button>
-                            <button class="btn btn-danger" onclick="excluirAluno(${aluno.id}, '${aluno.nome}')" style="padding: 5px 10px; font-size: 0.9em;">Excluir</button>
+                            <button class="btn btn-secondary" onclick="abrirModalEdicao('Aluno', ${aluno.id}, ${jsArg(aluno.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">Editar</button>
+                            <button class="btn btn-danger" onclick="excluirAluno(${aluno.id}, ${jsArg(aluno.nome)})" style="padding: 5px 10px; font-size: 0.9em;">Excluir</button>
                         </td>
                     </tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-alunos').innerHTML = tableHtml;
+                carregarFotosProtegidas(document.getElementById('lista-alunos'));
             } catch (error) {
                 console.error('Erro ao carregar alunos:', error);
             }
@@ -2046,6 +2117,7 @@
                 senha: document.getElementById('aluno-senha').value,
                 serie_id: document.getElementById('aluno-serie').value,
                 data_nascimento: document.getElementById('aluno-nascimento').value,
+                naturalidade: document.getElementById('aluno-naturalidade').value,
                 responsavel: document.getElementById('aluno-responsavel').value,
                 telefone: document.getElementById('aluno-telefone').value,
                 foto: null
@@ -2300,188 +2372,11 @@
             }
         }
         
-        // Templates de documentos
-        function mostrarDocumento(tipo) {
-            document.querySelectorAll('[id^="doc-"]').forEach(el => el.style.display = 'none');
-            document.getElementById(`doc-${tipo}`).style.display = 'block';
-            event.target.classList.add('active');
-        }
-        
-        function gerarDeclaracao() {
-            const alunoId = document.getElementById('decl-aluno').value;
-            const tipo = document.getElementById('decl-tipo').value;
-            
-            if (!alunoId || !tipo) {
-                alert('Selecione aluno e tipo de declaração!');
-                return;
-            }
-            
-            // Template HTML
-            const html = `
-                <div class="documento-template">
-                    <div style="text-align: center; margin-bottom: 30px;">
-                        <h2>CENTRO EDUCACIONAL LETRAS & CORES</h2>
-                        <p style="color: #666;">CNPJ: 00.000.000/0000-00</p>
-                    </div>
-                    
-                    <div style="text-align: center; margin: 40px 0;">
-                        <h3>DECLARAÇÃO</h3>
-                    </div>
-                    
-                    <p style="line-height: 1.8; text-align: justify;">
-                        Declaro para os devidos fins que <strong>_________________________</strong>, 
-                        portador(a) do documento de identidade nº <strong>_________________________</strong>, 
-                        está devidamente matriculado(a) nesta instituição de ensino no período de <strong>2026</strong>.
-                    </p>
-                    
-                    <p style="line-height: 1.8; text-align: justify; margin-top: 20px;">
-                        A presente declaração é emitida a pedido do(a) interessado(a) para fins de <strong>${tipo}</strong>.
-                    </p>
-                    
-                    <div style="margin-top: 60px; text-align: center;">
-                        <p>Local e data: _________________________, _____ de ______________ de 2026.</p>
-                    </div>
-                    
-                    <div style="margin-top: 60px;">
-                        <p style="text-align: center;">_____________________________</p>
-                        <p style="text-align: center; font-size: 0.9em;">Diretor(a) / Responsável</p>
-                        <p style="text-align: center; margin-top: 5px;">Nome: _________________________</p>
-                    </div>
-                </div>
-            `;
-            
-            document.getElementById('documento-preview').innerHTML = html;
-        }
-        
-        function gerarBoletim() {
-            const alunoId = document.getElementById('boletim-aluno').value;
-            const bimestre = document.getElementById('boletim-bimestre').value;
-            
-            if (!alunoId || !bimestre) {
-                alert('Selecione aluno e bimestre!');
-                return;
-            }
-            
-            const html = `
-                <div class="documento-template">
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <h2>CENTRO EDUCACIONAL LETRAS & CORES</h2>
-                        <h3>BOLETIM ESCOLAR - ${bimestre}º BIMESTRE</h3>
-                    </div>
-                    
-                    <div style="margin: 20px 0; border: 1px solid #ddd; padding: 15px;">
-                        <p><strong>Aluno(a):</strong> _________________________</p>
-                        <p><strong>Turma:</strong> _________________________</p>
-                        <p><strong>Ano Letivo:</strong> 2026</p>
-                    </div>
-                    
-                    <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                        <thead>
-                            <tr style="background: #f0f0f0;">
-                                <th style="border: 1px solid #ddd; padding: 10px;">Disciplina</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Nota</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Conceito</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Frequência</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Português</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Matemática</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Ciências</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">História</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____%</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    
-                    <div style="margin-top: 30px;">
-                        <p><strong>Observações:</strong></p>
-                        <p style="border: 1px solid #ddd; padding: 10px; height: 60px;"></p>
-                    </div>
-                    
-                    <div style="margin-top: 40px; text-align: center;">
-                        <p>_____________________________</p>
-                        <p style="font-size: 0.9em;">Professora/Responsável</p>
-                    </div>
-                </div>
-            `;
-            
-            document.getElementById('documento-preview').innerHTML = html;
-        }
-        
-        function gerarHistorico() {
-            const alunoId = document.getElementById('historico-aluno').value;
-            
-            if (!alunoId) {
-                alert('Selecione um aluno!');
-                return;
-            }
-            
-            const html = `
-                <div class="documento-template">
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <h2>CENTRO EDUCACIONAL LETRAS & CORES</h2>
-                        <h3>HISTÓRICO ESCOLAR</h3>
-                    </div>
-                    
-                    <div style="margin: 20px 0; border: 1px solid #ddd; padding: 15px;">
-                        <p><strong>Aluno(a):</strong> _________________________</p>
-                        <p><strong>Data de Nascimento:</strong> _________________________</p>
-                        <p><strong>Filiação:</strong> _________________________</p>
-                    </div>
-                    
-                    <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
-                        <thead>
-                            <tr style="background: #f0f0f0;">
-                                <th style="border: 1px solid #ddd; padding: 10px;">Série/Ano</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Ano Letivo</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Resultado</th>
-                                <th style="border: 1px solid #ddd; padding: 10px;">Observações</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">Pré-Escolar</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">2024</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                            </tr>
-                            <tr>
-                                <td style="border: 1px solid #ddd; padding: 10px;">1º Ano</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">2025</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                                <td style="border: 1px solid #ddd; padding: 10px;">_____</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    
-                    <div style="margin-top: 40px; text-align: center;">
-                        <p>Local e data: _________________________, _____ de ______________ de 2026.</p>
-                        <p style="margin-top: 50px;">_____________________________</p>
-                        <p style="font-size: 0.9em;">Diretor(a) / Responsável</p>
-                    </div>
-                </div>
-            `;
-            
-            document.getElementById('documento-preview').innerHTML = html;
+        // Documentos da secretaria (ficha, boletim, histórico, declarações): ver documentos.js
+        function emitirDocumento(tipo) {
+            const alunoId = document.getElementById('doc-aluno').value;
+            const extras = tipo === 'declaracao' ? { modelo: document.getElementById('decl-tipo').value } : {};
+            Documentos.abrir(tipo, alunoId, extras);
         }
         
         // Inicializar
@@ -2491,6 +2386,8 @@
         carregarAlunos();
         carregarProfessores();
     </script>
+    <script src="documentos.js"></script>
     <script src="escolar.js"></script>
+    <script src="senha.js"></script>
 </body>
 </html>

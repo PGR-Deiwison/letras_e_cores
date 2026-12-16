@@ -152,6 +152,10 @@ const HTML_ABAS = {
             </div>
         </div>
         <div id="esc-ficha-corpo" style="display:none;">
+            <div class="botoes-documentos" style="margin-bottom: 15px;">
+                <button type="button" class="btn btn-primary" onclick="Documentos.abrir('ficha', ESCOLAR.alunoFicha)">📄 Ficha Individual</button>
+                <button type="button" class="btn btn-secondary" onclick="Documentos.abrir('historico', ESCOLAR.alunoFicha)">📚 Histórico Escolar</button>
+            </div>
             <div class="form-section"><h3>Matrículas por ano</h3><div id="esc-ficha-matriculas"></div></div>
             <div class="form-section">
                 <h3>Responsáveis</h3>

@@ -1,0 +1,30 @@
+# Blueprint do Render (opcional): descreve o serviço web do Letras e Cores.
+# Os valores marcados com "sync: false" são pedidos no painel do Render e NUNCA ficam no Git.
+services:
+  - type: web
+    name: letras-e-cores
+    runtime: python
+    plan: free            # troque para "starter" para não hibernar após 15 min sem acesso
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers ${WEB_CONCURRENCY:-2} --threads 2 --timeout 120 --bind 0.0.0.0:$PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: FLASK_ENV
+        value: production
+      - key: WEB_CONCURRENCY
+        value: "2"
+      - key: DB_POOL_MAX
+        value: "5"
+      - key: DATABASE_URL       # Supabase > Connect > Transaction pooler (porta 6543)
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD     # só cria o primeiro administrador; mínimo 8 caracteres
+        sync: false

@@ -13,9 +13,17 @@ load_dotenv()
 DATABASE_NAME = os.getenv('DATABASE_NAME', 'escola.db')
 DATABASE_PATH = os.path.join(os.path.dirname(__file__), DATABASE_NAME)
 
+# Em produção o banco DEVE ser PostgreSQL (Supabase). O disco do Render é apagado a cada
+# reinício/deploy/hibernação, então um SQLite lá perde todos os dados.
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+
 # ===== AMBIENTE =====
+# O Render define RENDER=true em todos os serviços: lá o modo produção é sempre ativado,
+# para que o app nunca rode com chaves padrão públicas nem com banco em disco efêmero.
+EM_RENDER = os.getenv('RENDER', '').lower() == 'true'
 PRODUCTION = (os.getenv('FLASK_ENV', 'development').lower() == 'production'
-              or os.getenv('PRODUCTION', 'False').lower() == 'true')
+              or os.getenv('PRODUCTION', 'False').lower() == 'true'
+              or EM_RENDER)
 
 # ===== CONFIGURAÇÕES DO FLASK =====
 DEBUG = os.getenv('FLASK_DEBUG', 'False') == 'True' and not PRODUCTION
@@ -34,7 +42,10 @@ PASSWORD_ALGORITHM = 'bcrypt'
 
 # CORS - Restrito a domínios específicos
 CORS_ENABLED = True
-CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', 'http://localhost:5000').split(',') if o.strip()]
+# As páginas são servidas pelo próprio Flask (mesma origem), então o CORS só é necessário
+# se outro domínio chamar a API. Em produção, sem CORS_ORIGINS, nenhuma outra origem é aceita.
+CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', '' if PRODUCTION else 'http://localhost:5000').split(',')
+                if o.strip()]
 CORS_ALLOW_CREDENTIALS = os.getenv('CORS_ALLOW_CREDENTIALS', 'true').lower() == 'true'
 
 # ===== CONFIGURAÇÕES DE SESSÃO (JWT) =====
@@ -68,8 +79,9 @@ def validar_configuracao_producao():
         problemas.append('JWT_SECRET_KEY (mínimo 32 caracteres, diferente do padrão)')
     if ADMIN_PASSWORD == _ADMIN_SENHA_PADRAO or len(ADMIN_PASSWORD) < 8:
         problemas.append('ADMIN_PASSWORD (mínimo 8 caracteres, diferente do padrão)')
-    if CORS_ORIGINS == ['http://localhost:5000']:
-        problemas.append('CORS_ORIGINS (domínio do site em produção)')
+    if not DATABASE_URL and os.getenv('PERMITIR_SQLITE_EM_PRODUCAO', '').lower() != 'true':
+        problemas.append('DATABASE_URL (PostgreSQL do Supabase pelo pooler, porta 6543; '
+                         'sem ela os dados seriam gravados no disco temporário e apagados)')
     if problemas:
         raise RuntimeError('Configuração insegura para produção. Defina: ' + '; '.join(problemas))
 
@@ -91,8 +103,28 @@ FREQUENCIA_MINIMA_APROVACAO = 75  # Percentual
 MEDIA_APROVACAO = float(os.getenv('MEDIA_APROVACAO', 6))
 
 # ===== DADOS DA ESCOLA (usados nos históricos e documentos) =====
-ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Letras e Cores')
-ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', '')
+# Valores padrão tirados do histórico escolar oficial da escola; podem ser trocados pelas variáveis no Render.
+ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Escola de Educação Básica Letras e Cores')
+ESCOLA_SUBTITULO = os.getenv('ESCOLA_SUBTITULO', 'Educação Infantil e Ensino Fundamental I')
+ESCOLA_CNPJ = os.getenv('ESCOLA_CNPJ', '45.437.159/0001-21')
+ESCOLA_INEP = os.getenv('ESCOLA_INEP', '')                # código INEP / censo escolar
+ESCOLA_AUTORIZACAO = os.getenv('ESCOLA_AUTORIZACAO',
+                               'Proc. em tramitação E:01800 0000030052/2024/SEDUC SUSECOM')  # ato de autorização de funcionamento
+ESCOLA_ENDERECO = os.getenv('ESCOLA_ENDERECO', 'Rua Beira Rio, 15 - Cruz das Almas')
+ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', 'Maceió/AL')
+ESCOLA_CEP = os.getenv('ESCOLA_CEP', '57038-186')
+ESCOLA_TELEFONE = os.getenv('ESCOLA_TELEFONE', '(82) 99385-8882')
+ESCOLA_EMAIL = os.getenv('ESCOLA_EMAIL', '')
+ESCOLA_LOGO = os.getenv('ESCOLA_LOGO', 'imagens/logo.png')
+ESCOLA_BRASAO = os.getenv('ESCOLA_BRASAO', 'imagens/brasao-alagoas.png')  # brasão do estado (histórico)
+
+
+def dados_escola():
+    """Cabeçalho usado em todos os documentos emitidos (logo e dados da escola)."""
+    return {'nome': ESCOLA_NOME, 'subtitulo': ESCOLA_SUBTITULO, 'cnpj': ESCOLA_CNPJ, 'inep': ESCOLA_INEP,
+            'autorizacao': ESCOLA_AUTORIZACAO, 'endereco': ESCOLA_ENDERECO, 'cidade_uf': ESCOLA_CIDADE_UF,
+            'cep': ESCOLA_CEP, 'telefone': ESCOLA_TELEFONE, 'email': ESCOLA_EMAIL, 'logo': ESCOLA_LOGO,
+            'brasao': ESCOLA_BRASAO}
 
 # ===== CONFIGURAÇÕES DE API =====
 JSON_SORT_KEYS = False
@@ -100,7 +132,9 @@ JSONIFY_PRETTYPRINT_REGULAR = True
 API_TIMEOUT = 30  # segundos
 
 # ===== CONFIGURAÇÕES DE PERFORMANCE =====
-DATABASE_CONNECTION_TIMEOUT = 5.0
+DATABASE_CONNECTION_TIMEOUT = 10  # segundos
+DB_POOL_MIN = int(os.getenv('DB_POOL_MIN', 1))
+DB_POOL_MAX = int(os.getenv('DB_POOL_MAX', 5))
 CACHE_ENABLED = False
 CACHE_TIMEOUT = 300  # segundos
 

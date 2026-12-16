@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import Flask, g, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager, create_access_token, get_jwt, jwt_required
 from werkzeug.exceptions import HTTPException
@@ -71,6 +71,13 @@ def cabecalhos_seguranca(resposta):
     resposta.headers['X-Content-Type-Options'] = 'nosniff'
     resposta.headers['X-Frame-Options'] = 'DENY'
     resposta.headers['Referrer-Policy'] = 'same-origin'
+    resposta.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+    # As páginas ainda usam scripts e onclick embutidos, por isso 'unsafe-inline' em script-src.
+    # Mesmo assim a política impede carregar scripts de outros domínios e enviar dados para fora.
+    resposta.headers['Content-Security-Policy'] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
     if request.path.startswith('/api/'):
         resposta.headers['Cache-Control'] = 'no-store'
     if config.PRODUCTION:
@@ -229,10 +236,9 @@ def salvar_foto(foto_base64):
     extensao = next((ext for assinatura, ext in _ASSINATURAS_IMAGEM if binario.startswith(assinatura)), None)
     if not extensao:
         raise ErroNegocio('A foto deve ser PNG ou JPEG')
-    os.makedirs(config.FOTOS_DIR, exist_ok=True)
     nome = f'{uuid.uuid4().hex}.{extensao}'
-    with open(os.path.join(config.FOTOS_DIR, nome), 'wb') as arquivo:
-        arquivo.write(binario)
+    # Gravada no banco: o disco do servidor (Render) é apagado a cada reinício
+    db.salvar_arquivo(nome, 'image/png' if extensao == 'png' else 'image/jpeg', binario)
     return nome
 
 
@@ -337,9 +343,55 @@ def servir_arquivo_estatico(filename):
     return send_from_directory(BASE_DIR, filename)
 
 
+_NOME_FOTO = re.compile(r'^[0-9a-f]{32}\.(png|jpg)$')
+
+
 @app.route('/fotos_alunos/<path:filename>')
+@requer_papel(*TODOS)
 def servir_foto(filename):
-    return send_from_directory(config.FOTOS_DIR, filename)
+    """Fotos de alunos (menores de idade): só para quem pode ver o cadastro do aluno."""
+    if not _NOME_FOTO.match(filename):
+        return erro('Arquivo não encontrado', 404)
+    aluno = db.obter_aluno_por_foto(filename)
+    if not aluno or not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Arquivo não encontrado', 404)
+    arquivo = db.obter_arquivo(filename)
+    if arquivo:
+        resposta = Response(arquivo['conteudo'], mimetype=arquivo['tipo'])
+    elif os.path.isfile(os.path.join(config.FOTOS_DIR, filename)):  # fotos antigas, gravadas em disco
+        resposta = send_from_directory(config.FOTOS_DIR, filename)
+    else:
+        return erro('Arquivo não encontrado', 404)
+    resposta.headers['Cache-Control'] = 'private, max-age=3600'
+    return resposta
+
+
+# ===== SAÚDE E CÓPIA DE SEGURANÇA =====
+
+@app.route('/api/health', methods=['GET'])
+def health():
+    """Usado pelo Render (Health Check Path) e para conferir qual banco está em uso."""
+    banco = 'postgresql' if db.usar_postgresql else 'sqlite'
+    try:
+        db.verificar_conexao()
+    except Exception:  # noqa: BLE001
+        log.exception('Health check: banco indisponível')
+        return jsonify({'status': 'erro', 'banco': banco}), 503
+    return jsonify({'status': 'ok', 'banco': banco, 'producao': config.PRODUCTION,
+                    'persistente': db.usar_postgresql}), 200
+
+
+@app.route('/api/backup', methods=['GET'])
+@requer_papel(*ADMIN)
+def exportar_backup():
+    """Exporta todos os dados (sem senhas) em JSON para o administrador guardar fora do servidor."""
+    dados = db.exportar_dados()
+    auditar('exportar_backup', '', None, f'{sum(len(v) for v in dados.values())} registros')
+    momento = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+    resposta = jsonify({'gerado_em': momento, 'banco': 'postgresql' if db.usar_postgresql else 'sqlite',
+                        'tabelas': dados})
+    resposta.headers['Content-Disposition'] = f'attachment; filename=backup-letras-e-cores-{momento}.json'
+    return resposta
 
 
 # ===== AUTENTICAÇÃO =====
@@ -773,7 +825,7 @@ def _dados_aluno(dados, criacao):
     if 'cpf_responsavel' in dados:
         campos['cpf_responsavel'] = cpf_formatado(texto(dados, 'cpf_responsavel', 20),
                                                   rotulo='CPF do responsável')
-    for campo, maximo in (('endereco', 250), ('responsavel', 150), ('telefone', 30)):
+    for campo, maximo in (('endereco', 250), ('responsavel', 150), ('telefone', 30), ('naturalidade', 100)):
         if campo in dados:
             campos[campo] = texto(dados, campo, maximo)
     if 'data_nascimento' in dados:
@@ -826,7 +878,8 @@ def criar_aluno():
         campos['nome'], campos.get('email', ''), campos['cpf'], campos.get('cpf_responsavel', ''),
         campos.get('endereco', ''), senha, campos['serie_id'], campos.get('data_nascimento', ''),
         campos.get('responsavel', ''), campos.get('telefone', ''), foto,
-        permitir_excedente=booleano(dados.get('permitir_excedente', False)))
+        permitir_excedente=booleano(dados.get('permitir_excedente', False)),
+        naturalidade=campos.get('naturalidade', ''))
     auditar('criar_aluno', 'alunos', resultado['id'], resultado['matricula'])
     return jsonify({'sucesso': True, 'id': resultado['id'], 'matricula': resultado['matricula'],
                     'mensagem': f"Aluno {campos['nome']} cadastrado com sucesso. Matrícula: {resultado['matricula']}"}), 201
@@ -1579,8 +1632,37 @@ def historico_do_aluno(aluno_id):
     aluno = aluno_ou_404(aluno_id)
     if not pode_acessar_aluno(g.usuario, aluno):
         return erro('Acesso negado', 403)
-    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME,
+    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'dados_escola': config.dados_escola(),
+                    'responsaveis': db.listar_responsaveis_aluno(aluno_id),
                     'anos': db.historico_completo(aluno_id)}), 200
+
+
+@app.route('/api/escola', methods=['GET'])
+@requer_papel(*TODOS)
+def dados_da_escola():
+    return jsonify(config.dados_escola()), 200
+
+
+@app.route('/api/alunos/<int:aluno_id>/ficha', methods=['GET'])
+@requer_papel(*STAFF, 'professor', 'aluno')
+def ficha_do_aluno(aluno_id):
+    """Ficha individual, preenchida automaticamente com as notas e faltas lançadas pelos professores."""
+    aluno = aluno_ou_404(aluno_id)
+    if not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Acesso negado', 403)
+    ano = request.args.get('ano', type=int)
+    ficha = db.ficha_individual(aluno_id, ano)
+    responsaveis = db.listar_responsaveis_aluno(aluno_id)
+    dados_aluno = {k: aluno.get(k) for k in ('id', 'nome', 'matricula', 'data_nascimento', 'foto', 'situacao',
+                                             'serie_nome')}
+    if g.usuario['tipo'] in STAFF:
+        dados_aluno.update({k: aluno.get(k) for k in ('cpf', 'endereco', 'telefone')})
+    dados_aluno['responsaveis'] = [{'nome': r['nome'], 'parentesco': r['parentesco'], 'telefone': r['telefone'],
+                                    'principal': bool(r['principal'])} for r in responsaveis]
+    if not dados_aluno['responsaveis'] and aluno.get('responsavel'):
+        dados_aluno['responsaveis'] = [{'nome': aluno['responsavel'], 'parentesco': None,
+                                        'telefone': aluno.get('telefone'), 'principal': True}]
+    return jsonify({'escola': config.dados_escola(), 'aluno': dados_aluno, 'ficha': ficha}), 200
 
 
 @app.route('/api/alunos/<int:aluno_id>/boletim', methods=['GET'])
@@ -1594,7 +1676,8 @@ def boletim_do_aluno(aluno_id):
     boletim = next((a for a in anos if a['ano'] == ano), None) if ano else (anos[-1] if anos else None)
     if not boletim:
         return erro('Nenhum boletim encontrado para o ano informado', 404)
-    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'boletim': boletim}), 200
+    return jsonify({'aluno': aluno, 'escola': config.ESCOLA_NOME, 'dados_escola': config.dados_escola(),
+                    'boletim': boletim}), 200
 
 
 @app.route('/api/alunos/<int:aluno_id>/historico', methods=['POST'])
@@ -1639,4 +1722,11 @@ def excluir_historico(aluno_id, historico_id):
 
 
 if __name__ == '__main__':
+    if config.PRODUCTION and not os.getenv('USAR_SERVIDOR_FLASK'):
+        # Em produção (Render) "python app.py" passa a usar o Gunicorn, servidor próprio para
+        # produção, mesmo que o Start Command do painel continue como "python app.py".
+        import sys
+        os.execv(sys.executable, [sys.executable, '-m', 'gunicorn', 'app:app',
+                                  '--workers', os.getenv('WEB_CONCURRENCY', '2'), '--threads', '2',
+                                  '--timeout', '120', '--bind', f'0.0.0.0:{config.PORT}'])
     app.run(debug=config.DEBUG, host=config.HOST, port=config.PORT)

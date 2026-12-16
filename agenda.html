@@ -21,6 +21,7 @@
         <a href="index.html">Home</a>
         <a href="diario.html">Diário de Classe</a>
         <a href="agenda.html">Agenda</a>
+        <a href="#" onclick="abrirTrocaSenha(); return false;">🔑 Senha</a>
         <a href="#" onclick="logout()">Sair</a>
     </nav>
     <hr />
@@ -125,6 +126,7 @@
 
     <footer>
         <p>&copy; 2026 Centro Educacional Letras & Cores. Todos os direitos reservados.</p>
+        <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600;">EVLux Digital</a></p>
     </footer>
 
     <script>
@@ -141,9 +143,9 @@
         const rotuloTipo = { aula: 'Aula', atividade: 'Atividade prática', avaliacao: 'Avaliação', evento: 'Evento especial', outra: 'Outra' };
 
         function escaparHtml(valor) {
-            const div = document.createElement('div');
-            div.textContent = valor == null ? '' : String(valor);
-            return div.innerHTML;
+            return (valor == null ? '' : String(valor))
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
 
         function iso(data) {
@@ -384,5 +386,6 @@
         // Inicializar
         inicializarAgenda();
     </script>
+    <script src="senha.js"></script>
 </body>
 </html>

@@ -1,0 +1,201 @@
+/* Documentos emitidos pela escola: ficha individual, histórico, boletim e declarações.
+   Funciona em celular, tablet e notebook; na impressão sai em A4 só com o documento. */
+
+:root {
+    --doc-verde: #4a7c59;
+    --doc-verde-escuro: #2c5530;
+    --doc-laranja: #d97a2b;
+    --doc-borda: #c9d6cc;
+    --doc-fundo-cab: #eef5ef;
+}
+
+body.pagina-documento {
+    margin: 0;
+    background: #e9ecef;
+    font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+    color: #222;
+}
+
+/* ===== BARRA DE AÇÕES (não sai na impressão) ===== */
+.doc-barra {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 14px;
+    background: var(--doc-verde-escuro);
+    color: #fff;
+}
+.doc-barra .doc-barra-titulo { font-weight: 600; margin-right: auto; }
+.doc-barra select,
+.doc-barra button,
+.doc-barra a {
+    font-size: 16px; /* evita zoom automático no iOS */
+    min-height: 40px;
+    padding: 6px 14px;
+    border-radius: 6px;
+    border: none;
+    cursor: pointer;
+    text-decoration: none;
+}
+.doc-barra select { background: #fff; color: #222; }
+.doc-barra .doc-btn-imprimir { background: var(--doc-laranja); color: #fff; font-weight: 600; }
+.doc-barra .doc-btn-voltar { background: rgba(255, 255, 255, 0.15); color: #fff; display: inline-flex; align-items: center; }
+
+/* ===== FOLHA ===== */
+.doc-folha {
+    box-sizing: border-box;
+    background: #fff;
+    width: 100%;
+    max-width: 210mm;
+    margin: 16px auto;
+    padding: 14mm 12mm;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
+    font-size: 13px;
+    line-height: 1.45;
+}
+.doc-mensagem { text-align: center; padding: 40px 16px; color: #555; }
+.doc-mensagem.erro { color: #b02a37; }
+
+/* Cabeçalho com logo e dados da escola */
+.doc-cabecalho {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-bottom: 10px;
+    border-bottom: 3px solid var(--doc-verde);
+}
+.doc-cabecalho img { width: 110px; height: auto; flex-shrink: 0; }
+.doc-cabecalho .doc-escola-nome { font-size: 1.35em; font-weight: 700; color: var(--doc-verde-escuro); text-transform: uppercase; }
+.doc-cabecalho .doc-escola-sub { font-size: 0.95em; color: var(--doc-laranja); font-weight: 600; }
+.doc-cabecalho .doc-escola-dados { font-size: 0.82em; color: #444; margin-top: 3px; }
+
+.doc-titulo {
+    text-align: center;
+    font-size: 1.25em;
+    letter-spacing: 0.04em;
+    margin: 14px 0 4px;
+    color: var(--doc-verde-escuro);
+    text-transform: uppercase;
+}
+.doc-subtitulo { text-align: center; margin: 0 0 12px; color: #555; }
+
+.doc-secao { margin-top: 14px; }
+.doc-secao > h3 {
+    font-size: 1em;
+    margin: 0 0 6px;
+    padding: 4px 8px;
+    background: var(--doc-fundo-cab);
+    border-left: 4px solid var(--doc-verde);
+    color: var(--doc-verde-escuro);
+    text-transform: uppercase;
+}
+
+/* Dados do aluno em grade */
+.doc-dados {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 4px 16px;
+}
+.doc-dados div { padding: 2px 0; border-bottom: 1px dotted #ccc; }
+.doc-dados span { display: block; font-size: 0.78em; color: #666; text-transform: uppercase; }
+
+/* Tabelas com rolagem horizontal no celular */
+.doc-rolagem { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.doc-tabela { width: 100%; border-collapse: collapse; min-width: 480px; }
+.doc-tabela th,
+.doc-tabela td { border: 1px solid var(--doc-borda); padding: 5px 6px; text-align: center; }
+.doc-tabela th { background: var(--doc-fundo-cab); color: var(--doc-verde-escuro); font-weight: 600; }
+.doc-tabela td:first-child,
+.doc-tabela th:first-child { text-align: left; }
+.doc-tabela tfoot td { font-weight: 700; background: #f7f9f7; }
+.doc-tabela .doc-det { display: block; font-size: 0.75em; color: #777; white-space: nowrap; }
+.doc-baixa { color: #b02a37; font-weight: 700; }
+.doc-ok { color: #1e7b34; font-weight: 700; }
+
+.doc-resultado {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 6px;
+}
+.doc-resultado > div {
+    flex: 1 1 140px;
+    border: 1px solid var(--doc-borda);
+    border-radius: 6px;
+    padding: 6px 10px;
+    text-align: center;
+}
+.doc-resultado span { display: block; font-size: 0.78em; color: #666; text-transform: uppercase; }
+.doc-resultado strong { font-size: 1.15em; }
+
+.doc-lista { margin: 4px 0 0 18px; padding: 0; }
+.doc-texto { text-align: justify; line-height: 1.9; font-size: 1.08em; margin: 18px 0; }
+
+.doc-assinaturas {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-around;
+    gap: 24px;
+    margin-top: 44px;
+}
+.doc-assinaturas div { flex: 0 1 220px; text-align: center; border-top: 1px solid #333; padding-top: 4px; font-size: 0.9em; }
+.doc-local-data { margin-top: 26px; text-align: right; }
+.doc-emissao { margin-top: 18px; font-size: 0.75em; color: #777; text-align: center; }
+
+/* Cabeçalho oficial: brasão | dados da escola | logo */
+.doc-cabecalho-oficial { justify-content: space-between; text-align: center; }
+.doc-cabecalho-oficial .doc-brasao { order: 0; width: 80px; }
+.doc-cabecalho-oficial .doc-cabecalho-texto { order: 1; flex: 1; }
+.doc-cabecalho-oficial .doc-logo { order: 2; width: 110px; }
+
+/* Histórico no modelo oficial */
+.doc-caixa { border: 1px solid #555; padding: 10px 12px; margin-top: 14px; }
+.doc-caixa-titulo { text-align: center; font-size: 1em; margin: 0 0 8px; text-transform: uppercase; }
+.doc-paragrafo { text-indent: 2em; text-align: justify; margin: 6px 0; }
+.doc-historico-quadro td:not(:first-child) { font-weight: 600; width: 13%; }
+.doc-obs-grade { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-top: 14px; }
+.doc-obs-grade .doc-caixa { margin-top: 0; min-height: 170px; }
+.doc-obs-grade .doc-caixa + .doc-caixa { border-left: none; }
+.doc-quebra { height: 0; margin: 24px 0; border-top: 2px dashed #ccc; }
+
+/* ===== CELULAR ===== */
+@media (max-width: 600px) {
+    .doc-folha { margin: 0; padding: 14px 10px; box-shadow: none; font-size: 13px; }
+    .doc-cabecalho { flex-direction: column; text-align: center; gap: 6px; }
+    .doc-cabecalho img { width: 90px; }
+    .doc-cabecalho-oficial { flex-direction: row; flex-wrap: wrap; justify-content: center; }
+    .doc-cabecalho-oficial .doc-brasao { width: 60px; }
+    .doc-cabecalho-oficial .doc-logo { width: 90px; }
+    .doc-cabecalho-oficial .doc-cabecalho-texto { order: 3; flex-basis: 100%; }
+    .doc-cabecalho .doc-escola-nome { font-size: 1.1em; }
+    .doc-barra { padding: 8px; }
+    .doc-barra .doc-barra-titulo { width: 100%; }
+    .doc-barra select, .doc-barra button, .doc-barra a { flex: 1 1 auto; }
+    .doc-assinaturas { margin-top: 30px; }
+    .doc-dados { grid-template-columns: 1fr 1fr; }
+    .doc-obs-grade { grid-template-columns: 1fr; }
+    .doc-obs-grade .doc-caixa + .doc-caixa { border-left: 1px solid #555; border-top: none; min-height: 90px; }
+    /* Nome da disciplina fica parado enquanto a tabela rola para o lado */
+    .doc-tabela td:first-child, .doc-tabela th:first-child {
+        position: sticky; left: 0; z-index: 1; background: #fff; box-shadow: 2px 0 3px rgba(0, 0, 0, 0.08);
+    }
+    .doc-tabela th:first-child { background: var(--doc-fundo-cab); }
+    .doc-tabela tfoot td:first-child { background: #f7f9f7; }
+}
+
+/* ===== IMPRESSÃO (A4) ===== */
+@page { size: A4; margin: 10mm; }
+@media print {
+    body.pagina-documento { background: #fff; }
+    .doc-barra, .nao-imprimir { display: none !important; }
+    .doc-folha { margin: 0; padding: 0; max-width: none; box-shadow: none; font-size: 11.5px; }
+    .doc-rolagem { overflow: visible; }
+    .doc-tabela { min-width: 0; }
+    .doc-tabela tr, .doc-secao, .doc-caixa { break-inside: avoid; }
+    .doc-quebra { break-before: page; border: none; margin: 0; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

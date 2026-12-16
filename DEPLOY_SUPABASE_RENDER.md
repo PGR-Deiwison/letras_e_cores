@@ -1,214 +1,83 @@
-# 🚀 Deploy no Supabase e Render
+# Publicação: Supabase (banco) + Render (site e sistema)
 
-## Pré-requisitos
+## Por que os dados sumiam
 
-- Conta no [Supabase](https://supabase.com)
-- Conta no [Render](https://render.com)
-- Repositório GitHub atualizado
+O plano gratuito do Render apaga o disco do serviço a cada reinício, deploy ou hibernação (depois de
+15 minutos sem acesso). Quando o app rodava sem `DATABASE_URL`, ele gravava num SQLite nesse disco e,
+na volta, criava um banco vazio. As fotos dos alunos também ficavam nesse disco.
 
----
+Agora:
 
-## 📋 Passo 1: Configurar Supabase (PostgreSQL)
+- no Render o app **se recusa a iniciar** sem `DATABASE_URL`, em vez de cair em silêncio no SQLite;
+- as fotos são gravadas no banco;
+- `GET /api/health` mostra qual banco está em uso.
 
-### 1.1 Criar um Projeto no Supabase
+## 1. Supabase
 
-1. Acesse [supabase.com](https://supabase.com) e faça login
-2. Clique em "New Project"
-3. Preencha os dados:
-   - **Project Name**: `site-letrasecores`
-   - **Database Password**: Use uma senha forte
-   - **Region**: Escolha a mais próxima (ex: `us-east-1`)
-4. Clique em "Create new project"
+1. Abra o projeto no Supabase e clique em **Connect**.
+2. Escolha **Transaction pooler** (porta **6543**) e copie a URL. Ela tem a forma
+   `postgresql://postgres.SEU_PROJETO:SUA_SENHA@aws-0-sa-east-1.pooler.supabase.com:6543/postgres`.
+3. **Não use** a "Direct connection" (`db.xxxxx.supabase.co:5432`): ela só funciona por IPv6 e o
+   Render não tem saída IPv6. Esse era o erro "could not translate host name".
+4. As tabelas são criadas sozinhas na primeira inicialização do app; não é preciso rodar SQL.
 
-### 1.2 Obter a String de Conexão
+## 2. Render
 
-1. No painel do Supabase, vá para "Settings" → "Database"
-2. Copie a **Connection string** (URI)
-3. Procure por algo como:
-   ```
-   postgresql://postgres:[PASSWORD]@db.[PROJECT-ID].supabase.co:5432/postgres
-   ```
+No serviço web, em **Environment**, defina:
 
----
+| Variável | Valor |
+|---|---|
+| `DATABASE_URL` | a URL do pooler (passo 1) |
+| `SECRET_KEY` | texto aleatório com 32+ caracteres |
+| `JWT_SECRET_KEY` | outro texto aleatório com 32+ caracteres |
+| `ADMIN_EMAIL` | email do primeiro administrador |
+| `ADMIN_PASSWORD` | senha forte com 8+ caracteres (só é usada para criar o primeiro administrador) |
+| `PYTHON_VERSION` | `3.12.8` |
+| `WEB_CONCURRENCY` | `2` (no plano gratuito, de 512 MB) |
 
-## 🔌 Passo 2: Configurar Render para Deploy
+Para gerar as chaves: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 
-### 2.1 Conectar GitHub ao Render
+Em **Settings**:
 
-1. Acesse [render.com](https://render.com)
-2. Faça login ou crie uma conta
-3. Clique em "New +" → "Web Service"
-4. Selecione "Deploy an existing repository from GitHub"
-5. Conecte sua conta GitHub
-6. Selecione o repositório `site_letrasecores`
+- **Build Command:** `pip install -r requirements.txt`
+- **Start Command:** `gunicorn app:app --workers ${WEB_CONCURRENCY:-2} --threads 2 --timeout 120 --bind 0.0.0.0:$PORT`
+- **Health Check Path:** `/api/health`
 
-### 2.2 Configurar o Web Service
+O arquivo `render.yaml` descreve a mesma configuração, caso prefira criar o serviço por Blueprint.
 
-1. **Name**: `site-letrasecores`
-2. **Environment**: `Python 3`
-3. **Build Command**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-4. **Start Command**:
-   ```bash
-   gunicorn app:app
-   ```
-5. **Instance Type**: Escolha o plano (Free ou Premium)
+`FLASK_ENV=production` e `CORS_ORIGINS` não são mais necessários: o Render define `RENDER=true` e o app
+liga o modo produção sozinho; as páginas e a API ficam no mesmo domínio.
 
-### 2.3 Adicionar Variáveis de Ambiente
+## 3. Conferir
 
-Clique em "Environment" e adicione:
+1. Depois do deploy, abra `https://SEU-SITE.onrender.com/api/health`. Deve aparecer
+   `"banco": "postgresql"` e `"persistente": true`.
+2. Se o deploy falhar, veja os **Logs**: a mensagem "Configuração insegura para produção" diz qual
+   variável está faltando.
+3. Entre como administrador, cadastre um aluno de teste, faça **Manual Deploy** (reinicia o serviço)
+   e confira se o aluno continua lá.
 
-```
-DATABASE_URL=postgresql://[seu_usuario]:[sua_senha]@db.[seu-project-id].supabase.co:5432/postgres
-FLASK_ENV=production
-SECRET_KEY=[gere uma chave aleatória forte]
-JWT_SECRET_KEY=[gere uma chave JWT forte]
-```
+## 4. Cópias de segurança
 
-> **Dica**: Para gerar chaves aleatórias:
-> ```python
-> import secrets
-> print(secrets.token_hex(32))  # Gera 64 caracteres hexadecimais
-> ```
+- No painel, aba **🔐 Usuários** → **Baixar cópia dos dados** (só administrador). Guarde o arquivo fora
+  do servidor pelo menos uma vez por semana.
+- O plano gratuito do Supabase não guarda backups que você possa restaurar. Para backups diários
+  automáticos, use o plano Pro do Supabase ou rode periodicamente
+  `pg_dump "$DATABASE_URL" > backup.sql` num computador da escola.
+- Projetos gratuitos do Supabase são pausados após 7 dias sem uso; os dados ficam guardados, mas é
+  preciso reativar o projeto no painel.
 
----
+## 5. Plano gratuito x pago
 
-## 🔄 Passo 3: Atualizar Repositório GitHub
+No plano gratuito do Render o serviço hiberna após 15 minutos sem acesso e leva cerca de 1 minuto
+para acordar. Os dados **não** se perdem mais (estão no Supabase), mas o primeiro acesso fica lento.
+O plano pago do Render elimina a hibernação.
 
-### 3.1 Atualizar arquivo .env.example
+## Problemas comuns
 
-```bash
-git add .env.example
-git commit -m "docs: adicionar instrucoes de DATABASE_URL para Supabase"
-```
-
-### 3.2 Fazer Push das Alterações
-
-```bash
-git add banco_dados.py requirements.txt .env.example
-git commit -m "feat: adicionar suporte para PostgreSQL/Supabase e SQLite local"
-git push origin main
-```
-
-### 3.3 Deploy Automático
-
-1. O Render detectará o push automaticamente
-2. Iniciará a build
-3. Se tudo correr bem, seu site estará online!
-
-Para acompanhar o deploy:
-- Acesse o painel do Render
-- Clique no seu projeto
-- Veja a aba "Events" para logs de build
-
----
-
-## 🧪 Passo 4: Testar a Conexão com Supabase
-
-### Local (SQLite)
-
-```bash
-python -c "from banco_dados import BancoDados; db = BancoDados()"
-# Saída: ✓ Usando SQLite local
-```
-
-### Produção (PostgreSQL via Render)
-
-Se tiver acesso SSH ao Render:
-
-```bash
-render logs  # Ver logs de produção
-```
-
-Ou adicione um teste na sua API:
-
-```python
-@app.route('/api/health', methods=['GET'])
-def health():
-    db = BancoDados()
-    stats = db.obter_estatisticas()
-    return jsonify({
-        'status': 'ok',
-        'database': 'PostgreSQL' if db.usar_postgresql else 'SQLite',
-        'stats': stats
-    })
-```
-
----
-
-## 📝 Monitorando seu Banco de Dados
-
-### Via Supabase Studio
-
-1. Acesse seu projeto no Supabase
-2. Vá para "Table Editor"
-3. Veja e gerencie suas tabelas
-4. Execute queries em "SQL Editor"
-
-### Backups Automáticos
-
-Supabase cria backups automáticos. Para restaurar:
-
-1. Vá para "Database" → "Backups"
-2. Clique em "Restore from backup"
-
----
-
-## 🔒 Segurança
-
-### ✅ Faça
-
-- Use `.env` localmente (NUNCA fazer commit)
-- Use variáveis de ambiente no Render
-- Mude as senhas padrão do admin
-- Use JWT para autenticação
-- Ativar SSL no Supabase (já vem ativado)
-
-### ❌ Não Faça
-
-- ❌ Commitar `.env` no Git
-- ❌ Compartilhar DATABASE_URL
-- ❌ Usar senhas fracas
-- ❌ Deixar FLASK_DEBUG=True em produção
-
----
-
-## 🆘 Troubleshooting
-
-### Erro: "could not translate host name to address"
-
-**Solução**: Verifique se a DATABASE_URL está correta no Render
-
-### Erro: "password authentication failed"
-
-**Solução**: Verify your Supabase password in the connection string
-
-### Erro: "relation does not exist"
-
-**Solução**: Rode o script de inicialização:
-```python
-from banco_dados import inicializar_banco
-inicializar_banco()
-```
-
-### API retorna erro 500
-
-1. Verifique os logs no Render
-2. Verifique a conexão com banco de dados
-3. Verifique as variáveis de ambiente
-
----
-
-## 📚 Referências
-
-- [Documentação Supabase](https://supabase.com/docs)
-- [Documentação Render](https://render.com/docs)
-- [PostgreSQL Connection Strings](https://www.postgresql.org/docs/current/libpq-connect.html)
-- [Gunicorn Settings](https://docs.gunicorn.org/en/stable/settings.html)
-
----
-
-**Última atualização**: 2026-10-12
-**Versão**: 1.0.0
+| Sintoma | Causa e solução |
+|---|---|
+| `could not translate host name "db.xxxxx.supabase.co"` | Use a URL do **Transaction pooler** (porta 6543) |
+| `Configuração insegura para produção. Defina: ...` | Falta a variável indicada na mensagem |
+| `password authentication failed` | Senha do banco errada na `DATABASE_URL` (caracteres especiais precisam de URL encoding) |
+| `/api/health` mostra `"banco": "sqlite"` | `DATABASE_URL` não está definida no serviço |

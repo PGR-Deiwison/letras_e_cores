@@ -373,6 +373,7 @@
             <h1>🎓 Painel Administrativo</h1>
             <div class="user-info">
                 <p>Bem-vindo, <strong id="nome-admin">Administrador</strong></p>
+                <button class="btn-logout" type="button" onclick="abrirTrocaSenha()" style="background:#6c757d; margin-right:6px;">🔑 Senha</button>
                 <button class="btn-logout" onclick="logout()">Sair</button>
             </div>
         </header>
@@ -724,6 +725,16 @@
                     <h3>Usuários Cadastrados</h3>
                     <div id="lista-usuarios" style="margin-top: 20px;"><p style="color: #999;">Carregando...</p></div>
                 </div>
+                <div class="form-section">
+                    <h3>💾 Cópia de segurança</h3>
+                    <p style="color: #666; margin-bottom: 10px;">Baixa todos os dados do sistema (sem as senhas) num arquivo JSON. Guarde o arquivo num local seguro, fora do servidor, pelo menos uma vez por semana.</p>
+                    <button class="btn btn-primary" type="button" onclick="baixarBackup()">Baixar cópia dos dados</button>
+                </div>
+                <div class="form-section">
+                    <h3>📜 Registro de atividades (auditoria)</h3>
+                    <p style="color: #666; margin-bottom: 10px;">Últimas ações feitas no sistema: logins, tentativas que falharam, cadastros, exclusões e alterações.</p>
+                    <div id="lista-auditoria" style="margin-top: 10px; overflow-x: auto;"><p style="color: #999;">Carregando...</p></div>
+                </div>
             </div>
 
             <!-- ABA: ARQUIVO MORTO -->
@@ -876,6 +887,50 @@
         
         // ===== USUÁRIOS ADMINISTRATIVOS (somente administrador) =====
         
+        async function carregarAuditoria() {
+            const alvo = document.getElementById('lista-auditoria');
+            const response = await fetchComToken(`${API_URL}/auditoria?limite=200`);
+            if (!response.ok) {
+                alvo.innerHTML = '<p style="color: #999;">Não foi possível carregar o registro de atividades</p>';
+                return;
+            }
+            const registros = await response.json();
+            if (!registros.length) {
+                alvo.innerHTML = '<p style="color: #999;">Nenhuma atividade registrada</p>';
+                return;
+            }
+            const celula = 'padding: 6px 8px; border: 1px solid #ddd; font-size: 0.9em;';
+            const linhas = registros.map(r => `<tr>
+                <td style="${celula} white-space: nowrap;">${escaparHtml(r.data_registro || '')}</td>
+                <td style="${celula}">${escaparHtml(r.usuario_tipo || '-')}${r.usuario_id ? ' #' + escaparHtml(r.usuario_id) : ''}</td>
+                <td style="${celula}">${escaparHtml(r.acao)}</td>
+                <td style="${celula}">${escaparHtml([r.entidade, r.entidade_id].filter(Boolean).join(' #'))}</td>
+                <td style="${celula}">${escaparHtml(r.detalhes || '')}</td>
+                <td style="${celula}">${escaparHtml(r.ip || '')}</td></tr>`).join('');
+            alvo.innerHTML = `<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;">
+                <th style="${celula}">Data (UTC)</th><th style="${celula}">Usuário</th><th style="${celula}">Ação</th>
+                <th style="${celula}">Registro</th><th style="${celula}">Detalhes</th><th style="${celula}">IP</th>
+                </tr></thead><tbody>${linhas}</tbody></table>`;
+        }
+
+        async function baixarBackup() {
+            const response = await fetchComToken(`${API_URL}/backup`);
+            if (!response.ok) {
+                alert('❌ Não foi possível gerar a cópia de segurança');
+                return;
+            }
+            const blob = await response.blob();
+            const disposicao = response.headers.get('Content-Disposition') || '';
+            const nome = (disposicao.match(/filename=([^;]+)/) || [])[1] || 'backup-letras-e-cores.json';
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = nome.trim();
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }
+
         async function carregarUsuarios() {
             const alvo = document.getElementById('lista-usuarios');
             const response = await fetchComToken(`${API_URL}/usuarios`);
@@ -1312,7 +1367,7 @@
             if (aba === 'alunos') carregarAlunos();
             if (aba === 'series') carregarSeries();
             if (aba === 'disciplinas') carregarDisciplinas();
-            if (aba === 'usuarios') carregarUsuarios();
+            if (aba === 'usuarios') { carregarUsuarios(); carregarAuditoria(); }
             if (aba === 'ano-letivo') carregarAnoLetivo();
             if (aba === 'rematricula') carregarRematricula();
             if (aba === 'ficha') carregarFicha();
@@ -2312,5 +2367,6 @@
     </script>
     <script src="documentos.js"></script>
     <script src="escolar.js"></script>
+    <script src="senha.js"></script>
 </body>
 </html>

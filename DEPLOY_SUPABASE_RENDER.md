@@ -65,13 +65,33 @@ liga o modo produção sozinho; as páginas e a API ficam no mesmo domínio.
   automáticos, use o plano Pro do Supabase ou rode periodicamente
   `pg_dump "$DATABASE_URL" > backup.sql` num computador da escola.
 - Projetos gratuitos do Supabase são pausados após 7 dias sem uso; os dados ficam guardados, mas é
-  preciso reativar o projeto no painel.
+  preciso reativar o projeto no painel. O workflow `.github/workflows/manter-ativo.yml` evita isso
+  (veja a seção 6).
 
 ## 5. Plano gratuito x pago
 
 No plano gratuito do Render o serviço hiberna após 15 minutos sem acesso e leva cerca de 1 minuto
 para acordar. Os dados **não** se perdem mais (estão no Supabase), mas o primeiro acesso fica lento.
 O plano pago do Render elimina a hibernação.
+
+## 6. Manter o site e o banco ativos (GitHub Actions)
+
+O workflow `.github/workflows/manter-ativo.yml` chama `/api/health`, que lê a tabela `usuarios`
+no Supabase:
+
+- **a cada 10 minutos, de segunda a sábado, das 6h às 21h (horário de Brasília):** o Render não
+  hiberna no horário em que a escola usa o sistema;
+- **uma vez por dia, todos os dias:** o Supabase registra uso e não pausa o projeto.
+
+Se o site ou o banco não responderem, a execução falha e o GitHub envia um e-mail ao dono do
+repositório. Para testar na hora: aba **Actions → Manter site e banco ativos → Run workflow**.
+
+O GitHub desativa workflows agendados de repositórios públicos após 60 dias sem commits. Para
+evitar isso, o próprio workflow chama a API do GitHub a cada execução para se manter ativado. Se
+mesmo assim ele aparecer como desativado na aba Actions, basta clicar em **Enable workflow**.
+
+Para mudar o endereço do site, crie a variável `SITE_URL` em
+**Settings → Secrets and variables → Actions → Variables**.
 
 ## Problemas comuns
 

@@ -1,0 +1,50 @@
+name: Manter site e banco ativos
+
+# Chama /api/health, que faz uma consulta real no Postgres (Supabase).
+# - Supabase gratuito pausa o projeto após 7 dias sem uso: o acesso diário evita isso.
+# - Render gratuito hiberna após 15 min sem acesso: os acessos a cada 10 min no horário
+#   escolar mantêm o site acordado.
+# Horários em UTC (Brasília = UTC-3).
+on:
+  schedule:
+    - cron: '*/10 9-23 * * 1-6'   # seg–sáb, 6h às 20h59 de Brasília, a cada 10 min
+    - cron: '17 15 * * *'         # todos os dias, 12h17 de Brasília (garante o Supabase)
+  workflow_dispatch:
+
+permissions:
+  actions: write   # para se manter ativado (ver último passo)
+  contents: read
+
+concurrency:
+  group: manter-ativo
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SITE_URL: ${{ vars.SITE_URL || 'https://letras-e-cores.onrender.com' }}
+    steps:
+      - name: Acordar o site e consultar o banco
+        run: |
+          # O Render pode levar ~1 min para acordar; tenta algumas vezes.
+          for tentativa in 1 2 3 4 5; do
+            codigo=$(curl -sS -o resposta.json -w '%{http_code}' --max-time 120 "$SITE_URL/api/health" || echo 000)
+            echo "Tentativa $tentativa: HTTP $codigo - $(cat resposta.json 2>/dev/null)"
+            if [ "$codigo" = "200" ] && grep -q '"banco": *"postgresql"' resposta.json; then
+              echo "Site e banco (PostgreSQL) responderam."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::O site ou o banco não responderam. Verifique o Render e se o projeto do Supabase está pausado."
+          exit 1
+
+      - name: Manter este workflow ativado
+        # O GitHub desativa workflows agendados após 60 dias sem commits em repositórios
+        # públicos. Reativá-lo pela API a cada execução reinicia essa contagem.
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/manter-ativo.yml/enable" || true

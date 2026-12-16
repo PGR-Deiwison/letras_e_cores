@@ -385,8 +385,13 @@ class BancoDados(AcademicoMixin):
             pool.putconn(conn, close=descartar or bool(conn.closed))
 
     def verificar_conexao(self) -> bool:
-        """Usado pelo /api/health: confirma que o banco responde."""
-        return self.um('SELECT 1 AS ok') is not None
+        """Usado pelo /api/health: confirma que o banco responde.
+
+        Lê uma tabela de verdade (e não só ``SELECT 1``) para que o acesso conte como uso
+        do banco: o Supabase gratuito pausa o projeto após 7 dias sem atividade, e o
+        workflow ``manter-ativo.yml`` chama este endpoint periodicamente para evitar isso.
+        """
+        return self.um('SELECT COUNT(*) AS total FROM usuarios') is not None
 
     def consultar(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
         with self.transacao() as t:

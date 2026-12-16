@@ -348,3 +348,8 @@ const Documentos = (() => {
 
     return { iniciarPagina, abrir, ficha, historico, boletim, declaracao };
 })();
+
+// Na página documento.html o documento é montado sozinho (sem script inline, compatível com CSP)
+if (document.body && document.body.classList.contains('pagina-documento')) {
+    Documentos.iniciarPagina();
+}

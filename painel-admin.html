@@ -792,10 +792,42 @@
         };
         const ROTULO_PAPEL = { administrador: 'Administrador', secretaria: 'Secretaria', coordenador: 'Coordenação' };
 
+        // Escapa texto para uso em HTML, inclusive dentro de atributos (aspas simples e duplas)
         function escaparHtml(valor) {
-            const div = document.createElement('div');
-            div.textContent = valor == null ? '' : String(valor);
-            return div.innerHTML;
+            return (valor == null ? '' : String(valor))
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        // Argumento de texto seguro para onclick="funcao(...)": vira um literal JS e depois é escapado para o atributo
+        function jsArg(valor) {
+            return escaparHtml(JSON.stringify(valor == null ? '' : String(valor)));
+        }
+
+        // Datas 'AAAA-MM-DD' são lidas como UTC pelo navegador e aparecem com um dia a menos no Brasil
+        function dataBR(valor) {
+            if (!valor) return '-';
+            const m = String(valor).match(/^(\d{4})-(\d{2})-(\d{2})/);
+            return m ? `${m[3]}/${m[2]}/${m[1]}` : escaparHtml(valor);
+        }
+
+        // Fotos de alunos exigem login: são baixadas com o token e exibidas como blob
+        const FOTO_VAZIA = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3C/svg%3E';
+        const CACHE_FOTOS = {};
+        async function carregarFotosProtegidas(raiz) {
+            const imagens = (raiz || document).querySelectorAll('img[data-foto]');
+            for (const img of imagens) {
+                const nome = img.getAttribute('data-foto');
+                img.removeAttribute('data-foto');
+                try {
+                    if (!CACHE_FOTOS[nome]) {
+                        const resposta = await fetchComToken(`/fotos_alunos/${encodeURIComponent(nome)}`);
+                        if (!resposta.ok) continue;
+                        CACHE_FOTOS[nome] = URL.createObjectURL(await resposta.blob());
+                    }
+                    img.src = CACHE_FOTOS[nome];
+                } catch (e) { /* mantém a imagem padrão */ }
+            }
         }
 
         let PAPEL_ATUAL = null;
@@ -993,9 +1025,9 @@
                     resultados.alunos.forEach(aluno => {
                         html += `<tr style="cursor: pointer; hover: background: #f5f5f5;" onclick="abrirDetalhesAluno(${aluno.id})">
                             <td style="padding: 12px; border: 1px solid #ddd;">
-                                <img src="${aluno.foto ? `/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"%3E%3Crect fill=\"%23ddd\" width=\"100\" height=\"100\"/%3E%3C/svg%3E'}" alt="Foto" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 10px;">
-                                <strong style="color: var(--cor-primaria); cursor: pointer; text-decoration: underline;">${aluno.nome}</strong>
-                                <br><small style="color: #666;">Matrícula: ${aluno.matricula}</small>
+                                <img src="${FOTO_VAZIA}" ${aluno.foto ? `data-foto="${escaparHtml(aluno.foto)}"` : ''} alt="Foto" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 10px;">
+                                <strong style="color: var(--cor-primaria); cursor: pointer; text-decoration: underline;">${escaparHtml(aluno.nome)}</strong>
+                                <br><small style="color: #666;">Matrícula: ${escaparHtml(aluno.matricula)}</small>
                             </td>
                         </tr>`;
                     });
@@ -1011,8 +1043,8 @@
                     resultados.professores.forEach(prof => {
                         html += `<tr>
                             <td style="padding: 12px; border: 1px solid #ddd;">
-                                <strong>${prof.nome}</strong>
-                                <br><small style="color: #666;">Email: ${prof.email}</small>
+                                <strong>${escaparHtml(prof.nome)}</strong>
+                                <br><small style="color: #666;">Email: ${escaparHtml(prof.email)}</small>
                             </td>
                         </tr>`;
                     });
@@ -1023,6 +1055,7 @@
             
             div.innerHTML = html;
             div.style.display = 'block';
+            carregarFotosProtegidas(div);
         }
         
         // Função para abrir detalhes completos do aluno
@@ -1068,43 +1101,43 @@
                     <table style="width: 100%; border-collapse: collapse;">
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; width: 50%; font-weight: bold;">Nome:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.nome}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.nome)}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Matrícula:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.matricula}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.matricula)}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Turma:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.serie_nome || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.serie_nome || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Data de Nascimento:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.data_nascimento ? new Date(aluno.data_nascimento).toLocaleDateString('pt-BR') : '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${dataBR(aluno.data_nascimento)}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Responsável:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.responsavel || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.responsavel || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Telefone:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.telefone || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.telefone || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Email:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.email || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.email || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">CPF:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.cpf || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.cpf || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Endereço:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.endereco || '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(aluno.endereco || '-')}</td>
                         </tr>
                         <tr>
                             <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold;">Data de Cadastro:</td>
-                            <td style="padding: 8px; border: 1px solid #ddd;">${aluno.data_cadastro ? new Date(aluno.data_cadastro).toLocaleDateString('pt-BR') : '-'}</td>
+                            <td style="padding: 8px; border: 1px solid #ddd;">${dataBR(aluno.data_cadastro)}</td>
                         </tr>
                     </table>
                 </div>
@@ -1192,7 +1225,7 @@
                 `;
                 
                 frequencia.forEach(freq => {
-                    const data = new Date(freq.data).toLocaleDateString('pt-BR');
+                    const data = dataBR(freq.data);
                     let status;
                     if (freq.presente) {
                         status = '<span style="color: green; font-weight: bold;">✓ Presente</span>';
@@ -1206,7 +1239,7 @@
                     html += `<tr>
                         <td style="padding: 8px; border: 1px solid #ddd;">${data}</td>
                         <td style="padding: 8px; border: 1px solid #ddd;">${status}</td>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${freq.observacao || '-'}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(freq.observacao || '-')}</td>
                     </tr>`;
                 });
                 
@@ -1239,11 +1272,11 @@
                     else corNota = 'background: #ffcdd2;';
                     
                     html += `<tr>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${nota.disciplina}</td>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${nota.professor_nome || '-'}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(nota.disciplina)}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(nota.professor_nome || '-')}</td>
                         <td style="padding: 8px; border: 1px solid #ddd;">Bimestre ${nota.bimestre}</td>
                         <td style="padding: 8px; border: 1px solid #ddd; font-weight: bold; ${corNota}">${nota.nota.toFixed(1)}</td>
-                        <td style="padding: 8px; border: 1px solid #ddd;">${nota.observacao || '-'}</td>
+                        <td style="padding: 8px; border: 1px solid #ddd;">${escaparHtml(nota.observacao || '-')}</td>
                     </tr>`;
                 });
                 
@@ -1486,7 +1519,7 @@
                             turmasHtml = '<div style="display: flex; flex-wrap: wrap; gap: 10px;">';
                             turmasAtuais.forEach(turma => {
                                 turmasHtml += `<div style="background: #e8f5e9; padding: 8px 12px; border-radius: 20px; display: flex; align-items: center; gap: 8px;">
-                                    <span>${turma.nome}</span>
+                                    <span>${escaparHtml(turma.nome)}</span>
                                     <button type="button" onclick="removerTurmaProfessor(${id}, ${turma.id})" style="background: #f44336; color: white; border: none; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 12px;">×</button>
                                 </div>`;
                             });
@@ -1509,7 +1542,7 @@
                         let selectHtml = '<option value="">Selecione uma turma</option>';
                         allSeries.forEach(serie => {
                             if (!serieIds.includes(serie.id)) {
-                                selectHtml += `<option value="${serie.id}">${serie.nome}</option>`;
+                                selectHtml += `<option value="${serie.id}">${escaparHtml(serie.nome)}</option>`;
                             }
                         });
                         
@@ -1542,7 +1575,7 @@
                         const turmaAtual = allSeries.find(s => s.id === item.serie_id);
                         let selectHtml = '<option value="">Manter turma atual</option>';
                         allSeries.filter(s => !turmaAtual || s.ano_letivo_id === turmaAtual.ano_letivo_id).forEach(serie => {
-                            selectHtml += `<option value="${serie.id}">${serie.nome}</option>`;
+                            selectHtml += `<option value="${serie.id}">${escaparHtml(serie.nome)}</option>`;
                         });
                         
                         serieNovaSelect.innerHTML = selectHtml;
@@ -1717,8 +1750,8 @@
                 if (data.professores && data.professores.length > 0) {
                     htmlProfs = '<table style="width: 100%; border-collapse: collapse; margin-top: 10px;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Nome</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Email</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Data Exclusão</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Ações</th></tr></thead><tbody>';
                     data.professores.forEach(prof => {
-                        const dataExclusao = prof.data_exclusao ? new Date(prof.data_exclusao).toLocaleDateString('pt-BR') : '-';
-                        htmlProfs += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${prof.nome}</td><td style="padding: 10px; border: 1px solid #ddd;">${prof.email}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarProfessor(${prof.id}, '${prof.nome}')" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
+                        const dataExclusao = dataBR(prof.data_exclusao);
+                        htmlProfs += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(prof.nome)}</td><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(prof.email)}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarProfessor(${prof.id}, ${jsArg(prof.nome)})" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
                     });
                     htmlProfs += '</tbody></table>';
                 } else {
@@ -1731,8 +1764,8 @@
                 if (data.alunos && data.alunos.length > 0) {
                     htmlAlunos = '<table style="width: 100%; border-collapse: collapse; margin-top: 10px;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Nome</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Matrícula</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Data Exclusão</th><th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Ações</th></tr></thead><tbody>';
                     data.alunos.forEach(aluno => {
-                        const dataExclusao = aluno.data_exclusao ? new Date(aluno.data_exclusao).toLocaleDateString('pt-BR') : '-';
-                        htmlAlunos += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${aluno.nome}</td><td style="padding: 10px; border: 1px solid #ddd;">${aluno.matricula}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarAluno(${aluno.id}, '${aluno.nome}')" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
+                        const dataExclusao = dataBR(aluno.data_exclusao);
+                        htmlAlunos += `<tr style="border: 1px solid #ddd;"><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.nome)}</td><td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.matricula)}</td><td style="padding: 10px; border: 1px solid #ddd;">${dataExclusao}</td><td style="padding: 10px; border: 1px solid #ddd;"><button class="btn btn-primary" onclick="restaurarAluno(${aluno.id}, ${jsArg(aluno.nome)})" style="padding: 5px 10px; font-size: 0.9em;">♻️ Restaurar</button></td></tr>`;
                     });
                     htmlAlunos += '</tbody></table>';
                 } else {
@@ -1801,7 +1834,7 @@
                 const selectDisciplinas = document.getElementById('select-disciplinas');
                 let html = '';
                 data.forEach(disc => {
-                    html += `<label><input type="checkbox" value="${disc.id}" name="disciplinas"> ${disc.nome}</label>`;
+                    html += `<label><input type="checkbox" value="${disc.id}" name="disciplinas"> ${escaparHtml(disc.nome)}</label>`;
                 });
                 selectDisciplinas.innerHTML = html || '<p style="color:#999;">Nenhuma disciplina cadastrada</p>';
                 
@@ -1811,7 +1844,7 @@
                 // Listar disciplinas
                 let tableHtml = '<table><thead><tr><th>Disciplina</th><th>Descrição</th><th>Ações</th></tr></thead><tbody>';
                 data.forEach(disc => {
-                    tableHtml += `<tr><td>${disc.nome}</td><td>${disc.descricao || '-'}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Disciplina', ${disc.id}, '${disc.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirDisciplina(${disc.id}, '${disc.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    tableHtml += `<tr><td>${escaparHtml(disc.nome)}</td><td>${escaparHtml(disc.descricao || '-')}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Disciplina', ${disc.id}, ${jsArg(disc.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirDisciplina(${disc.id}, ${jsArg(disc.nome)})" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-disciplinas').innerHTML = tableHtml;
@@ -1853,7 +1886,7 @@
                 // Listar séries
                 let tableHtml = '<table><thead><tr><th>Turma</th><th>Ano letivo</th><th>Nível</th><th>Turno</th><th>Sala</th><th>Ocupação</th><th>Ações</th></tr></thead><tbody>';
                 data.forEach(serie => {
-                    tableHtml += `<tr><td>${escaparHtml(serie.nome)}</td><td>${serie.ano} <small>(${ROTULO_STATUS_ANO[serie.ano_letivo_status] || '-'})</small></td><td>${escaparHtml(serie.nivel_nome || '— definir —')}</td><td>${ROTULO_TURNO[serie.turno] || '-'}</td><td>${escaparHtml(serie.sala || '-')}</td><td>${serie.ocupacao}${serie.vagas ? ' / ' + serie.vagas : ''}</td><td>${linksPedagogicos(serie)}<button class="btn btn-secondary" onclick="abrirModalEdicao('Turma', ${serie.id}, '${serie.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirSerie(${serie.id}, '${serie.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    tableHtml += `<tr><td>${escaparHtml(serie.nome)}</td><td>${serie.ano} <small>(${ROTULO_STATUS_ANO[serie.ano_letivo_status] || '-'})</small></td><td>${escaparHtml(serie.nivel_nome || '— definir —')}</td><td>${ROTULO_TURNO[serie.turno] || '-'}</td><td>${escaparHtml(serie.sala || '-')}</td><td>${escaparHtml(serie.ocupacao)}${serie.vagas ? ' / ' + serie.vagas : ''}</td><td>${linksPedagogicos(serie)}<button class="btn btn-secondary" onclick="abrirModalEdicao('Turma', ${serie.id}, ${jsArg(serie.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirSerie(${serie.id}, ${jsArg(serie.nome)})" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-series').innerHTML = tableHtml;
@@ -1889,10 +1922,10 @@
                     }
                     
                     const nomeTurmas = turmas.length > 0 
-                        ? turmas.map(t => `${t.nome} (${t.ano})`).join(', ')
+                        ? turmas.map(t => `${escaparHtml(t.nome)} (${t.ano})`).join(', ')
                         : '-';
                     
-                    html += `<tr><td>${prof.nome}</td><td>${nomeTurmas}</td><td>${prof.celular || '-'}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Professor', ${prof.id}, '${prof.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirProfessor(${prof.id}, '${prof.nome}')" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
+                    html += `<tr><td>${escaparHtml(prof.nome)}</td><td>${nomeTurmas}</td><td>${escaparHtml(prof.celular || '-')}</td><td><button class="btn btn-secondary" onclick="abrirModalEdicao('Professor', ${prof.id}, ${jsArg(prof.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">✏️ Editar</button><button class="btn btn-danger" onclick="excluirProfessor(${prof.id}, ${jsArg(prof.nome)})" style="padding: 5px 10px; font-size: 0.9em;">🗑️ Excluir</button></td></tr>`;
                 }
                 
                 html += '</tbody></table>';
@@ -1929,24 +1962,25 @@
                 // Listar alunos com fotos
                 let tableHtml = '<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Foto</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Nome</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Matrícula</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Turma</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Responsável</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Celular</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Ações</th></tr></thead><tbody>';
                 data.forEach(aluno => {
-                    const fotoUrl = aluno.foto ? `/fotos_alunos/${aluno.foto}` : 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50" y="55" font-size="14" fill="%23999" text-anchor="middle" dominant-baseline="middle"%3ESem foto%3C/text%3E%3C/svg%3E';
+                    const fotoUrl = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"%3E%3Crect fill="%23ddd" width="100" height="100"/%3E%3Ctext x="50" y="55" font-size="14" fill="%23999" text-anchor="middle" dominant-baseline="middle"%3ESem foto%3C/text%3E%3C/svg%3E';
                     tableHtml += `<tr>
                         <td style="padding: 10px; border: 1px solid #ddd; text-align: center;">
-                            <img src="${fotoUrl}" alt="${aluno.nome}" style="width: 50px; height: 50px; border-radius: 5px; object-fit: cover;">
+                            <img src="${fotoUrl}" ${aluno.foto ? `data-foto="${escaparHtml(aluno.foto)}"` : ''} alt="${escaparHtml(aluno.nome)}" style="width: 50px; height: 50px; border-radius: 5px; object-fit: cover;">
                         </td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.nome}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.matricula}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.serie_nome || '-'}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.responsavel || '-'}</td>
-                        <td style="padding: 10px; border: 1px solid #ddd;">${aluno.telefone || '-'}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.nome)}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.matricula)}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.serie_nome || '-')}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.responsavel || '-')}</td>
+                        <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(aluno.telefone || '-')}</td>
                         <td style="padding: 10px; border: 1px solid #ddd;">
-                            <button class="btn btn-secondary" onclick="abrirModalEdicao('Aluno', ${aluno.id}, '${aluno.nome}')" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">Editar</button>
-                            <button class="btn btn-danger" onclick="excluirAluno(${aluno.id}, '${aluno.nome}')" style="padding: 5px 10px; font-size: 0.9em;">Excluir</button>
+                            <button class="btn btn-secondary" onclick="abrirModalEdicao('Aluno', ${aluno.id}, ${jsArg(aluno.nome)})" style="margin-right: 5px; padding: 5px 10px; font-size: 0.9em;">Editar</button>
+                            <button class="btn btn-danger" onclick="excluirAluno(${aluno.id}, ${jsArg(aluno.nome)})" style="padding: 5px 10px; font-size: 0.9em;">Excluir</button>
                         </td>
                     </tr>`;
                 });
                 tableHtml += '</tbody></table>';
                 document.getElementById('lista-alunos').innerHTML = tableHtml;
+                carregarFotosProtegidas(document.getElementById('lista-alunos'));
             } catch (error) {
                 console.error('Erro ao carregar alunos:', error);
             }

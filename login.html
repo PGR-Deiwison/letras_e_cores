@@ -80,6 +80,14 @@
     </footer>
 
     <script>
+        function escaparHtml(valor) {
+            return (valor == null ? '' : String(valor))
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+        function jsArg(valor) {
+            return escaparHtml(JSON.stringify(valor == null ? '' : String(valor)));
+        }
                 const API_URL = window.location.origin + '/api';
 
         // ===== FUNÇÕES DE AUTENTICAÇÃO SEGURAS =====
@@ -122,7 +130,7 @@
                 let html = '<option value="">Selecione uma turma</option>';
                 
                 turmas.forEach(turma => {
-                    html += `<option value="${turma.id}">${turma.nome} (${turma.ano})</option>`;
+                    html += `<option value="${Number(turma.id)}">${escaparHtml(turma.nome)} (${escaparHtml(turma.ano)})</option>`;
                 });
                 
                 if(turmaSelect) {
@@ -142,8 +150,8 @@
             turmas.forEach(turma => {
                 html += `
                     <div style="margin-bottom: 10px;">
-                        <button type="button" class="btn-login" onclick="selecionarTurmaProfessor(${turma.id}, '${turma.nome}', ${professorId}, '${token}')" style="width: 100%;">
-                            ${turma.nome}
+                        <button type="button" class="btn-login" onclick="selecionarTurmaProfessor(${Number(turma.id)}, ${jsArg(turma.nome)}, ${Number(professorId)}, ${jsArg(token)})" style="width: 100%;">
+                            ${escaparHtml(turma.nome)}
                         </button>
                     </div>
                 `;

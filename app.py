@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import Flask, g, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager, create_access_token, get_jwt, jwt_required
 from werkzeug.exceptions import HTTPException
@@ -71,6 +71,13 @@ def cabecalhos_seguranca(resposta):
     resposta.headers['X-Content-Type-Options'] = 'nosniff'
     resposta.headers['X-Frame-Options'] = 'DENY'
     resposta.headers['Referrer-Policy'] = 'same-origin'
+    resposta.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+    # As páginas ainda usam scripts e onclick embutidos, por isso 'unsafe-inline' em script-src.
+    # Mesmo assim a política impede carregar scripts de outros domínios e enviar dados para fora.
+    resposta.headers['Content-Security-Policy'] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
     if request.path.startswith('/api/'):
         resposta.headers['Cache-Control'] = 'no-store'
     if config.PRODUCTION:
@@ -229,10 +236,9 @@ def salvar_foto(foto_base64):
     extensao = next((ext for assinatura, ext in _ASSINATURAS_IMAGEM if binario.startswith(assinatura)), None)
     if not extensao:
         raise ErroNegocio('A foto deve ser PNG ou JPEG')
-    os.makedirs(config.FOTOS_DIR, exist_ok=True)
     nome = f'{uuid.uuid4().hex}.{extensao}'
-    with open(os.path.join(config.FOTOS_DIR, nome), 'wb') as arquivo:
-        arquivo.write(binario)
+    # Gravada no banco: o disco do servidor (Render) é apagado a cada reinício
+    db.salvar_arquivo(nome, 'image/png' if extensao == 'png' else 'image/jpeg', binario)
     return nome
 
 
@@ -337,9 +343,55 @@ def servir_arquivo_estatico(filename):
     return send_from_directory(BASE_DIR, filename)
 
 
+_NOME_FOTO = re.compile(r'^[0-9a-f]{32}\.(png|jpg)$')
+
+
 @app.route('/fotos_alunos/<path:filename>')
+@requer_papel(*TODOS)
 def servir_foto(filename):
-    return send_from_directory(config.FOTOS_DIR, filename)
+    """Fotos de alunos (menores de idade): só para quem pode ver o cadastro do aluno."""
+    if not _NOME_FOTO.match(filename):
+        return erro('Arquivo não encontrado', 404)
+    aluno = db.obter_aluno_por_foto(filename)
+    if not aluno or not pode_acessar_aluno(g.usuario, aluno):
+        return erro('Arquivo não encontrado', 404)
+    arquivo = db.obter_arquivo(filename)
+    if arquivo:
+        resposta = Response(arquivo['conteudo'], mimetype=arquivo['tipo'])
+    elif os.path.isfile(os.path.join(config.FOTOS_DIR, filename)):  # fotos antigas, gravadas em disco
+        resposta = send_from_directory(config.FOTOS_DIR, filename)
+    else:
+        return erro('Arquivo não encontrado', 404)
+    resposta.headers['Cache-Control'] = 'private, max-age=3600'
+    return resposta
+
+
+# ===== SAÚDE E CÓPIA DE SEGURANÇA =====
+
+@app.route('/api/health', methods=['GET'])
+def health():
+    """Usado pelo Render (Health Check Path) e para conferir qual banco está em uso."""
+    banco = 'postgresql' if db.usar_postgresql else 'sqlite'
+    try:
+        db.verificar_conexao()
+    except Exception:  # noqa: BLE001
+        log.exception('Health check: banco indisponível')
+        return jsonify({'status': 'erro', 'banco': banco}), 503
+    return jsonify({'status': 'ok', 'banco': banco, 'producao': config.PRODUCTION,
+                    'persistente': db.usar_postgresql}), 200
+
+
+@app.route('/api/backup', methods=['GET'])
+@requer_papel(*ADMIN)
+def exportar_backup():
+    """Exporta todos os dados (sem senhas) em JSON para o administrador guardar fora do servidor."""
+    dados = db.exportar_dados()
+    auditar('exportar_backup', '', None, f'{sum(len(v) for v in dados.values())} registros')
+    momento = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+    resposta = jsonify({'gerado_em': momento, 'banco': 'postgresql' if db.usar_postgresql else 'sqlite',
+                        'tabelas': dados})
+    resposta.headers['Content-Disposition'] = f'attachment; filename=backup-letras-e-cores-{momento}.json'
+    return resposta
 
 
 # ===== AUTENTICAÇÃO =====

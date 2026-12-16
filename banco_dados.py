@@ -12,6 +12,7 @@ import random
 import re
 import sqlite3
 import string
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -24,7 +25,16 @@ from comum import (ERROS_INTEGRIDADE, PSYCOPG2_AVAILABLE, ErroNegocio, ErroPende
 
 if PSYCOPG2_AVAILABLE:
     import psycopg2
+    import psycopg2.pool
     from psycopg2.extras import RealDictCursor
+
+try:
+    import config as _config
+    _POOL_MIN = getattr(_config, 'DB_POOL_MIN', 1)
+    _POOL_MAX = getattr(_config, 'DB_POOL_MAX', 5)
+    _TIMEOUT_CONEXAO = int(getattr(_config, 'DATABASE_CONNECTION_TIMEOUT', 10))
+except ImportError:  # pragma: no cover
+    _POOL_MIN, _POOL_MAX, _TIMEOUT_CONEXAO = 1, 5, 10
 
 PAPEIS_STAFF = ('administrador', 'secretaria', 'coordenador')
 
@@ -240,6 +250,14 @@ _TABELAS = [
         ip TEXT,
         data_registro {TS} DEFAULT CURRENT_TIMESTAMP
     )''',
+    # Fotos e outros arquivos enviados: ficam no banco para não sumirem quando o
+    # disco temporário do servidor (Render) é apagado.
+    '''CREATE TABLE IF NOT EXISTS arquivos (
+        nome TEXT PRIMARY KEY,
+        tipo TEXT NOT NULL,
+        conteudo {BLOB} NOT NULL,
+        data_registro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
 ]
 
 _INDICES = [
@@ -282,13 +300,35 @@ class BancoDados(AcademicoMixin):
         if self.database_url and not PSYCOPG2_AVAILABLE:
             raise RuntimeError('DATABASE_URL definida, mas o psycopg2 não está instalado.')
         self.usar_postgresql = bool(self.database_url)
+        self._pool = None
+        self._pool_pid = None
+        self._pool_lock = threading.Lock()
         self.criar_banco_dados()
 
     # ===== CONEXÃO =====
 
+    def _obter_pool(self):
+        """Pool de conexões PostgreSQL por processo (cada worker do gunicorn tem o seu)."""
+        pid = os.getpid()
+        if self._pool is None or self._pool_pid != pid:
+            with self._pool_lock:
+                if self._pool is None or self._pool_pid != pid:
+                    self._pool = psycopg2.pool.ThreadedConnectionPool(
+                        _POOL_MIN, max(_POOL_MIN, _POOL_MAX), self.database_url,
+                        cursor_factory=RealDictCursor, connect_timeout=_TIMEOUT_CONEXAO,
+                        keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+                        application_name='letras_e_cores')
+                    self._pool_pid = pid
+        return self._pool
+
     def conexao(self):
+        """Conexão avulsa (fora do pool). Quem chama deve fechá-la."""
         if self.usar_postgresql:
-            return psycopg2.connect(self.database_url, cursor_factory=RealDictCursor)
+            return psycopg2.connect(self.database_url, cursor_factory=RealDictCursor,
+                                    connect_timeout=_TIMEOUT_CONEXAO)
+        return self._conexao_sqlite()
+
+    def _conexao_sqlite(self):
         conn = sqlite3.connect(self.arquivo_db, timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
@@ -302,21 +342,51 @@ class BancoDados(AcademicoMixin):
 
     def _ddl(self, texto: str) -> str:
         if self.usar_postgresql:
-            return texto.format(PK='SERIAL PRIMARY KEY', TS='TIMESTAMP', TRUE='TRUE', FALSE='FALSE')
-        return texto.format(PK='INTEGER PRIMARY KEY AUTOINCREMENT', TS='DATETIME', TRUE='1', FALSE='0')
+            return texto.format(PK='SERIAL PRIMARY KEY', TS='TIMESTAMP', TRUE='TRUE', FALSE='FALSE',
+                                BLOB='BYTEA')
+        return texto.format(PK='INTEGER PRIMARY KEY AUTOINCREMENT', TS='DATETIME', TRUE='1', FALSE='0',
+                            BLOB='BLOB')
 
     @contextmanager
     def transacao(self):
         """Abre uma transação: confirma ao sair, desfaz se ocorrer exceção."""
-        conn = self.conexao()
+        if not self.usar_postgresql:
+            conn = self._conexao_sqlite()
+            try:
+                yield _Transacao(self, conn.cursor())
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+
+        pool = self._obter_pool()
+        conn = pool.getconn()
+        if conn.closed:  # o servidor/pooler encerrou a conexão ociosa
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
+        descartar = False
         try:
             yield _Transacao(self, conn.cursor())
             conn.commit()
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            descartar = True
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001 - conexão já está quebrada
+                pass
+            raise
         except Exception:
             conn.rollback()
             raise
         finally:
-            conn.close()
+            pool.putconn(conn, close=descartar or bool(conn.closed))
+
+    def verificar_conexao(self) -> bool:
+        """Usado pelo /api/health: confirma que o banco responde."""
+        return self.um('SELECT 1 AS ok') is not None
 
     def consultar(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
         with self.transacao() as t:
@@ -909,6 +979,9 @@ class BancoDados(AcademicoMixin):
             sql += ' WHERE ' + ' AND '.join(condicoes)
         return self.consultar(sql + ' ORDER BY a.nome', tuple(params))
 
+    def obter_aluno_por_foto(self, foto: str) -> Optional[Dict]:
+        return self.um('SELECT id, serie_id FROM alunos WHERE foto = ?', (foto,))
+
     def obter_aluno_por_id(self, aluno_id: int) -> Optional[Dict]:
         return self.um(
             f"SELECT {', '.join(_CAMPOS_ALUNO)}, s.nome AS serie_nome "
@@ -1207,6 +1280,51 @@ class BancoDados(AcademicoMixin):
                         r['id'] = r[coluna]
                 resultado[chave] = registros
         return resultado
+
+    # ===== ARQUIVOS (fotos) =====
+
+    def salvar_arquivo(self, nome: str, tipo: str, conteudo: bytes):
+        blob = psycopg2.Binary(conteudo) if self.usar_postgresql else sqlite3.Binary(conteudo)
+        self.executar('INSERT INTO arquivos (nome, tipo, conteudo) VALUES (?, ?, ?)', (nome, tipo, blob))
+
+    def obter_arquivo(self, nome: str) -> Optional[Dict[str, Any]]:
+        with self.transacao() as t:
+            t._cursor.execute(self._sql('SELECT tipo, conteudo FROM arquivos WHERE nome = ?'), (nome,))
+            registro = t._cursor.fetchone()
+        if not registro:
+            return None
+        return {'tipo': registro['tipo'], 'conteudo': bytes(registro['conteudo'])}
+
+    def excluir_arquivo(self, nome: str):
+        self.executar('DELETE FROM arquivos WHERE nome = ?', (nome,))
+
+    # ===== EXPORTAÇÃO (cópia de segurança) =====
+
+    # Tabelas fora da exportação: controle de sessão/login e os binários das fotos
+    _TABELAS_SEM_EXPORTACAO = {'tokens_revogados', 'login_tentativas', 'arquivos'}
+
+    def listar_tabelas(self) -> List[str]:
+        if self.usar_postgresql:
+            linhas = self.consultar("SELECT table_name AS nome FROM information_schema.tables "
+                                    "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' "
+                                    "ORDER BY table_name")
+        else:
+            linhas = self.consultar("SELECT name AS nome FROM sqlite_master WHERE type = 'table' "
+                                    "AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        return [r['nome'] for r in linhas]
+
+    def exportar_dados(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Cópia de todos os registros, sem hashes de senha, para guardar fora do servidor."""
+        dados = {}
+        with self.transacao() as t:
+            for tabela in self.listar_tabelas():
+                if tabela in self._TABELAS_SEM_EXPORTACAO or not re.match(r'^[a-z_][a-z0-9_]*$', tabela):
+                    continue
+                registros = t.consultar(f'SELECT * FROM {tabela}')
+                for r in registros:
+                    r.pop('senha', None)
+                dados[tabela] = registros
+        return dados
 
     # ===== ESTATÍSTICAS =====
 

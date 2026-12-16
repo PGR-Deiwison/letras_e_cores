@@ -1,16 +1,7 @@
-import os
-import tempfile
 import unittest
 from datetime import date, timedelta
 
-_TMP = tempfile.mkdtemp()
-os.environ['DATABASE_NAME'] = os.path.join(_TMP, 'teste.db')
-os.environ['FOTOS_DIR'] = os.path.join(_TMP, 'fotos')
-os.environ['ADMIN_EMAIL'] = 'admin@teste.com'
-os.environ['ADMIN_PASSWORD'] = 'SenhaAdmin#2026'
-os.environ['FLASK_ENV'] = 'development'
-os.environ['PRODUCTION'] = 'False'
-os.environ.pop('DATABASE_URL', None)
+# O ambiente de teste (banco temporário, senha do admin) é definido em tests/conftest.py
 
 from app import app, db  # noqa: E402
 
@@ -258,7 +249,21 @@ class TestCadastrosEArquivoMorto(BaseApi):
     def test_foto_salva_com_nome_aleatorio(self):
         foto = db.obter_aluno_por_id(self.aluno_id)['foto']
         self.assertRegex(foto, r'^[0-9a-f]{32}\.png$')
-        self.assertEqual(self.c.get(f'/fotos_alunos/{foto}').status_code, 200)
+        # Foto de aluno (menor de idade) exige login e permissão sobre o aluno
+        self.assertEqual(self.c.get(f'/fotos_alunos/{foto}').status_code, 401)
+        r = self.c.get(f'/fotos_alunos/{foto}', headers={'Authorization': f'Bearer {self.sec}'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, 'image/png')
+        self.assertEqual(self.c.get('/fotos_alunos/../app.py', headers={'Authorization': f'Bearer {self.sec}'}).status_code, 404)
+
+    def test_backup_somente_admin_e_sem_senhas(self):
+        self.assertEqual(self.req('GET', '/api/backup', self.sec).status_code, 403)
+        r = self.req('GET', '/api/backup', self.admin)
+        self.assertEqual(r.status_code, 200)
+        tabelas = r.get_json()['tabelas']
+        self.assertIn('alunos', tabelas)
+        self.assertNotIn('tokens_revogados', tabelas)
+        self.assertFalse(any('senha' in registro for linhas in tabelas.values() for registro in linhas))
 
     def test_serie_com_alunos_nao_exclui(self):
         r = self.req('DELETE', f'/api/series/{self.serie2}', self.sec)
@@ -554,6 +559,63 @@ class TestEstaticos(BaseApi):
         r = self.req('POST', '/api/series', self.sec, nome='A', ano='x')
         self.assertEqual(r.status_code, 400)
         self.assertEqual(self.c.post('/api/login', data='nao-json', content_type='text/plain').status_code, 400)
+
+
+class TestSaudeESeguranca(BaseApi):
+    def test_health_informa_banco(self):
+        r = self.c.get('/api/health')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()['status'], 'ok')
+        self.assertIn(r.get_json()['banco'], ('sqlite', 'postgresql'))
+
+    def test_cabecalhos_de_seguranca(self):
+        r = self.c.get('/index.html')
+        csp = r.headers.get('Content-Security-Policy', '')
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("frame-ancestors 'none'", csp)
+        self.assertIn("object-src 'none'", csp)
+
+
+class TestConfiguracaoProducao(unittest.TestCase):
+    """Em produção (ou no Render) o app não pode subir com chaves padrão nem sem PostgreSQL."""
+
+    def _carregar_config(self, **variaveis):
+        import importlib
+        import os
+        import config
+        nomes = ('RENDER', 'FLASK_ENV', 'PRODUCTION', 'SECRET_KEY', 'JWT_SECRET_KEY', 'ADMIN_PASSWORD',
+                 'DATABASE_URL', 'PERMITIR_SQLITE_EM_PRODUCAO', 'CORS_ORIGINS')
+        antes = {n: os.environ.get(n) for n in nomes}
+        try:
+            for n in nomes:
+                os.environ.pop(n, None)
+            os.environ.update(variaveis)
+            importlib.reload(config)
+            try:
+                config.validar_configuracao_producao()
+                return config.PRODUCTION, None
+            except RuntimeError as e:
+                return config.PRODUCTION, str(e)
+        finally:
+            for n, v in antes.items():
+                if v is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = v
+            importlib.reload(config)
+
+    def test_render_ativa_producao_e_exige_chaves_e_banco(self):
+        producao, problema = self._carregar_config(RENDER='true')
+        self.assertTrue(producao)
+        for nome in ('SECRET_KEY', 'JWT_SECRET_KEY', 'ADMIN_PASSWORD', 'DATABASE_URL'):
+            self.assertIn(nome, problema or '')
+
+    def test_producao_completa_e_aceita(self):
+        producao, problema = self._carregar_config(
+            RENDER='true', SECRET_KEY='s' * 40, JWT_SECRET_KEY='j' * 40, ADMIN_PASSWORD='SenhaForte#1',
+            DATABASE_URL='postgresql://u:p@pooler.supabase.com:6543/postgres')
+        self.assertTrue(producao)
+        self.assertIsNone(problema)  # CORS_ORIGINS deixou de ser obrigatório
 
 
 if __name__ == '__main__':

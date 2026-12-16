@@ -426,7 +426,7 @@
             const meses = ['', 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
                           'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
             
-            document.getElementById('mesChamada').textContent = `Chamada - ${meses[parseInt(mes)]} de 2026`;
+            document.getElementById('mesChamada').textContent = `Chamada - ${meses[parseInt(mes)]} de ${new Date().getFullYear()}`;
             
             // Montar tabela com dias úteis do mês
             const ano = new Date().getFullYear();
@@ -452,7 +452,7 @@
             let bodyHTML = '';
             alunosData.forEach(aluno => {
                 bodyHTML += `<tr>
-                    <td><strong>${aluno.nome}</strong></td>`;
+                    <td><strong>${escaparTexto(aluno.nome)}</strong></td>`;
                 
                 diasUteis.forEach(dia => {
                     bodyHTML += `<td style="text-align: center;">
@@ -790,7 +790,7 @@
                 
                 let html = '<option value="">-- Escolha uma disciplina --</option>';
                 disciplinas.forEach(disc => {
-                    html += `<option value="${disc.id}">${disc.nome}</option>`;
+                    html += `<option value="${disc.id}">${escaparTexto(disc.nome)}</option>`;
                 });
                 
                 document.getElementById('disciplinaSelecionada').innerHTML = html;
@@ -848,7 +848,7 @@
                 
                 // Montar tabela de edição com 3 inputs + MB read-only
                 let html = `<div style="margin-top: 20px;">
-                    <h4>Notas - ${disciplinaNome}</h4>
+                    <h4>Notas - ${escaparTexto(disciplinaNome)}</h4>
                     <table class="tabela-notas" id="tabelaBimestreSelecionado">
                         <thead>
                             <tr>
@@ -868,8 +868,8 @@
                     const rec_val = notas_aluno.rec !== null ? notas_aluno.rec : '';
                     const mb_val = notas_aluno.mb !== null ? notas_aluno.mb.toFixed(1) : '-';
                     
-                    html += `<tr data-aluno-id="${aluno.id}" data-disciplina="${disciplinaNome}">
-                        <td><strong>${aluno.nome}</strong></td>
+                    html += `<tr data-aluno-id="${aluno.id}" data-disciplina="${escaparTexto(disciplinaNome)}">
+                        <td><strong>${escaparTexto(aluno.nome)}</strong></td>
                         <td style="text-align: center;">
                             <input type="number" 
                                    class="avm-input"

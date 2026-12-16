@@ -146,6 +146,12 @@ body.pagina-documento {
 .doc-local-data { margin-top: 26px; text-align: right; }
 .doc-emissao { margin-top: 18px; font-size: 0.75em; color: #777; text-align: center; }
 
+/* Cabeçalho oficial: brasão | dados da escola | logo */
+.doc-cabecalho-oficial { justify-content: space-between; text-align: center; }
+.doc-cabecalho-oficial .doc-brasao { order: 0; width: 80px; }
+.doc-cabecalho-oficial .doc-cabecalho-texto { order: 1; flex: 1; }
+.doc-cabecalho-oficial .doc-logo { order: 2; width: 110px; }
+
 /* Histórico no modelo oficial */
 .doc-caixa { border: 1px solid #555; padding: 10px 12px; margin-top: 14px; }
 .doc-caixa-titulo { text-align: center; font-size: 1em; margin: 0 0 8px; text-transform: uppercase; }
@@ -161,6 +167,10 @@ body.pagina-documento {
     .doc-folha { margin: 0; padding: 14px 10px; box-shadow: none; font-size: 13px; }
     .doc-cabecalho { flex-direction: column; text-align: center; gap: 6px; }
     .doc-cabecalho img { width: 90px; }
+    .doc-cabecalho-oficial { flex-direction: row; flex-wrap: wrap; justify-content: center; }
+    .doc-cabecalho-oficial .doc-brasao { width: 60px; }
+    .doc-cabecalho-oficial .doc-logo { width: 90px; }
+    .doc-cabecalho-oficial .doc-cabecalho-texto { order: 3; flex-basis: 100%; }
     .doc-cabecalho .doc-escola-nome { font-size: 1.1em; }
     .doc-barra { padding: 8px; }
     .doc-barra .doc-barra-titulo { width: 100%; }

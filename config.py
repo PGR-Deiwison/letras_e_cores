@@ -91,16 +91,17 @@ FREQUENCIA_MINIMA_APROVACAO = 75  # Percentual
 MEDIA_APROVACAO = float(os.getenv('MEDIA_APROVACAO', 6))
 
 # ===== DADOS DA ESCOLA (usados nos históricos e documentos) =====
-# Valores padrão tirados do site; confirme e ajuste pelas variáveis de ambiente no Render.
-ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Centro Educacional Letras e Cores')
-ESCOLA_SUBTITULO = os.getenv('ESCOLA_SUBTITULO', 'Ensino Infantil e Fundamental')
-ESCOLA_CNPJ = os.getenv('ESCOLA_CNPJ', '')
+# Valores padrão tirados do histórico escolar oficial da escola; podem ser trocados pelas variáveis no Render.
+ESCOLA_NOME = os.getenv('ESCOLA_NOME', 'Escola de Educação Básica Letras e Cores')
+ESCOLA_SUBTITULO = os.getenv('ESCOLA_SUBTITULO', 'Educação Infantil e Ensino Fundamental I')
+ESCOLA_CNPJ = os.getenv('ESCOLA_CNPJ', '45.437.159/0001-21')
 ESCOLA_INEP = os.getenv('ESCOLA_INEP', '')                # código INEP / censo escolar
-ESCOLA_AUTORIZACAO = os.getenv('ESCOLA_AUTORIZACAO', '')  # ato de autorização de funcionamento
-ESCOLA_ENDERECO = os.getenv('ESCOLA_ENDERECO', 'Rua dos Coqueiros, 123 - São Jorge')
+ESCOLA_AUTORIZACAO = os.getenv('ESCOLA_AUTORIZACAO',
+                               'Proc. em tramitação E:01800 0000030052/2024/SEDUC SUSECOM')  # ato de autorização de funcionamento
+ESCOLA_ENDERECO = os.getenv('ESCOLA_ENDERECO', 'Rua Beira Rio, 15 - Cruz das Almas')
 ESCOLA_CIDADE_UF = os.getenv('ESCOLA_CIDADE_UF', 'Maceió/AL')
-ESCOLA_CEP = os.getenv('ESCOLA_CEP', '')
-ESCOLA_TELEFONE = os.getenv('ESCOLA_TELEFONE', '(82) 90000-0000')
+ESCOLA_CEP = os.getenv('ESCOLA_CEP', '58038-186')
+ESCOLA_TELEFONE = os.getenv('ESCOLA_TELEFONE', '(82) 99385-8882')
 ESCOLA_EMAIL = os.getenv('ESCOLA_EMAIL', 'secretaria@letrasecores.edu.br')
 ESCOLA_LOGO = os.getenv('ESCOLA_LOGO', 'imagens/logo.png')
 

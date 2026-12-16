@@ -116,13 +116,15 @@ ESCOLA_CEP = os.getenv('ESCOLA_CEP', '57038-186')
 ESCOLA_TELEFONE = os.getenv('ESCOLA_TELEFONE', '(82) 99385-8882')
 ESCOLA_EMAIL = os.getenv('ESCOLA_EMAIL', '')
 ESCOLA_LOGO = os.getenv('ESCOLA_LOGO', 'imagens/logo.png')
+ESCOLA_BRASAO = os.getenv('ESCOLA_BRASAO', 'imagens/brasao-alagoas.png')  # brasão do estado (histórico)
 
 
 def dados_escola():
     """Cabeçalho usado em todos os documentos emitidos (logo e dados da escola)."""
     return {'nome': ESCOLA_NOME, 'subtitulo': ESCOLA_SUBTITULO, 'cnpj': ESCOLA_CNPJ, 'inep': ESCOLA_INEP,
             'autorizacao': ESCOLA_AUTORIZACAO, 'endereco': ESCOLA_ENDERECO, 'cidade_uf': ESCOLA_CIDADE_UF,
-            'cep': ESCOLA_CEP, 'telefone': ESCOLA_TELEFONE, 'email': ESCOLA_EMAIL, 'logo': ESCOLA_LOGO}
+            'cep': ESCOLA_CEP, 'telefone': ESCOLA_TELEFONE, 'email': ESCOLA_EMAIL, 'logo': ESCOLA_LOGO,
+            'brasao': ESCOLA_BRASAO}
 
 # ===== CONFIGURAÇÕES DE API =====
 JSON_SORT_KEYS = False

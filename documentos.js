@@ -38,14 +38,16 @@ const Documentos = (() => {
     }
 
     // ===== partes comuns =====
-    function cabecalho(e, titulo, subtitulo = '') {
+    // oficial = true: modelo da escola, com o brasão do estado à esquerda e a logo à direita
+    function cabecalho(e, titulo, subtitulo = '', oficial = false) {
         const linha1 = [e.endereco, e.cidade_uf, e.cep && `CEP ${e.cep}`].filter(Boolean).join(' – ');
         const linha2 = [e.telefone && `Tel.: ${e.telefone}`, e.email].filter(Boolean).join(' · ');
         const linha3 = [e.cnpj && `CNPJ: ${e.cnpj}`, e.inep && `INEP: ${e.inep}`, e.autorizacao].filter(Boolean).join(' · ');
         return `
-            <header class="doc-cabecalho">
-                <img src="${esc(e.logo)}" alt="Logo ${esc(e.nome)}">
-                <div>
+            <header class="doc-cabecalho${oficial && e.brasao ? ' doc-cabecalho-oficial' : ''}">
+                ${oficial && e.brasao ? `<img class="doc-brasao" src="${esc(e.brasao)}" alt="Brasão do Estado">` : ''}
+                <img class="doc-logo" src="${esc(e.logo)}" alt="Logo ${esc(e.nome)}">
+                <div class="doc-cabecalho-texto">
                     <div class="doc-escola-nome">${esc(e.nome)}</div>
                     ${e.subtitulo ? `<div class="doc-escola-sub">${esc(e.subtitulo)}</div>` : ''}
                     <div class="doc-escola-dados">${[linha1, linha2, linha3].filter(Boolean).map(esc).join('<br>')}</div>
@@ -301,7 +303,7 @@ const Documentos = (() => {
 
         return {
             html: `
-            ${cabecalho(e, 'Certificado de Conclusão de Série ou Grau Escolar e Histórico Escolar')}
+            ${cabecalho(e, 'Certificado de Conclusão de Série ou Grau Escolar e Histórico Escolar', '', true)}
             <section class="doc-caixa">
                 <p class="doc-texto" style="margin-top:0">Certificamos que <strong>${esc(a.nome)}</strong>, ${naturalidade}, nascido(a) em <strong>${nascimento || '____/____/________'}</strong>, filho(a) de ${filiacaoTexto}, ${situacao}. Nos termos do artigo 24, inciso VII da Lei de Diretrizes e Bases da Educação Nacional nº 9.394/96, de dezembro de 1996. Conforme Histórico Escolar e observações constantes em anexo.</p>
                 <p style="text-align:center;font-weight:600">${esc(local)}<br>Local e data</p>

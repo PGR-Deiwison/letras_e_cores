@@ -60,3 +60,29 @@ class TestSitePublico(BaseApi):
             self.assertIn(self.req('POST', '/api/equipe-apoio', token, nome='X', funcao='Y').status_code,
                           (401, 403))
         self.assertEqual(self.req('POST', '/api/equipe-apoio', self.coord, nome='X', funcao='Y').status_code, 403)
+
+
+class TestArquivosDoSite(BaseApi):
+    def test_robots_e_sitemap(self):
+        r = self.c.get('/robots.txt')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('Disallow: /api/', r.get_data(as_text=True))
+        self.assertIn('/sitemap.xml', r.get_data(as_text=True))
+        r = self.c.get('/sitemap.xml')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('/galeria.html</loc>', r.get_data(as_text=True))
+
+    def test_pagina_404_amigavel_e_api_continua_json(self):
+        for caminho in ('/pagina-que-nao-existe', '/nada.html', '/config.py'):
+            r = self.c.get(caminho)
+            self.assertEqual(r.status_code, 404)
+            self.assertIn('Página não encontrada', r.get_data(as_text=True))
+        r = self.c.get('/api/rota-que-nao-existe')
+        self.assertEqual(r.status_code, 404)
+        self.assertIn('erro', r.get_json())
+
+    def test_cache_dos_arquivos(self):
+        self.assertIn('max-age=604800', self.c.get('/imagens/otimizadas/logo-240.webp').headers['Cache-Control'])
+        self.assertIn('max-age=3600', self.c.get('/estilo.css').headers['Cache-Control'])
+        self.assertEqual(self.c.get('/index.html').headers['Cache-Control'], 'no-cache')
+        self.assertEqual(self.req('GET', '/api/alunos', self.sec).headers['Cache-Control'], 'no-store')

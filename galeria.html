@@ -1,120 +1,205 @@
 <!DOCTYPE html>
-<html lang="pt-br">
+<html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Galeria - Escola Letras & Cores</title>
-    <link rel="icon" type="image/png" href="imagens/logo.png">
-    <link rel="shortcut icon" type="image/png" href="imagens/logo.png">
-    <link rel="stylesheet" type="text/css" href="estilo.css">
+    <title>Galeria de fotos | Centro Educacional Letras & Cores</title>
+    <meta name="description" content="Fotos dos espaços e do dia a dia das turmas do Centro Educacional Letras & Cores, em Maceió/AL.">
+    <meta name="theme-color" content="#2c5530">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="pt_BR">
+    <meta property="og:site_name" content="Centro Educacional Letras &amp; Cores">
+    <meta property="og:title" content="Galeria de fotos | Centro Educacional Letras & Cores">
+    <meta property="og:description" content="Fotos dos espaços e do dia a dia das turmas do Centro Educacional Letras & Cores, em Maceió/AL.">
+    <meta property="og:url" content="https://letras-e-cores.onrender.com/galeria.html">
+    <meta property="og:image" content="https://letras-e-cores.onrender.com/imagens/otimizadas/compartilhar.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <link rel="icon" type="image/png" sizes="32x32" href="/imagens/otimizadas/favicon-32.png">
+    <link rel="apple-touch-icon" href="/imagens/otimizadas/apple-touch-icon.png">
+    <link rel="stylesheet" href="/estilo.css">
 </head>
-<body>
-    <header>
-        <div class="topo">
-            <img src="imagens/logo.png" alt="Logo da Escola" class="logo">
-            <h1>Centro Educacional Letras & Cores</h1>
-        </div>
-        <img src="imagens/fundo.jpg" alt="Imagem de Fundo" class="fundo">
+<body class="site-publico">
+    <a class="pular-conteudo" href="#conteudo">Pular para o conteúdo</a>
+    <header class="topo">
+        <a href="/" class="marca">
+            <img src="/imagens/otimizadas/logo-240.webp" srcset="/imagens/otimizadas/logo-240.webp 1x, /imagens/otimizadas/logo-480.webp 2x"
+                 alt="Logotipo do Centro Educacional Letras &amp; Cores" class="logo" width="240" height="146">
+            <span class="marca-nome">Centro Educacional Letras &amp; Cores</span>
+        </a>
+        <button type="button" class="menu-botao" aria-expanded="false" aria-controls="menu-principal" aria-label="Abrir menu">
+            <span></span><span></span><span></span>
+        </button>
     </header>
+    <img src="/imagens/fundo.jpg" alt="" class="fundo" aria-hidden="true">
 
-    <nav>
-        <a href="index.html">Home</a>
-        <a href="sobre.html">Sobre</a>
-        <a href="galeria.html">Galeria</a>
-        <a href="eventos.html">Eventos</a>
-        <a href="equipe.html">Equipe</a>
-        <a href="contato.html">Contato</a>
-        <a href="login.html" class="btn-professor">Acesso</a>
+    <nav id="menu-principal" class="menu-site" aria-label="Menu principal">
+        <a href="/">Início</a>
+        <a href="/sobre.html">Sobre</a>
+        <a href="/galeria.html" aria-current="page">Galeria</a>
+        <a href="/eventos.html">Eventos</a>
+        <a href="/equipe.html">Equipe</a>
+        <a href="/contato.html">Contato</a>
+        <a href="/login.html" class="btn-professor">Acesso</a>
     </nav>
 
-    <section id="galeria-principal">
-        <h1>Nossa Galeria</h1>
-        <p>Conheça nossos espaços, atividades e momentos especiais da vida escolar!</p>
-    </section>
+    <main id="conteudo">
 
-    <section id="galeria-patio">
-        <h2>🌳 Área Externa e Pátio</h2>
-        <p>Conheça nossos espaços ao ar livre, onde as crianças podem brincar, correr e se divertir com segurança!</p>
-        <div class="galeria-grid">
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/patio.jpg" alt="Pátio da Escola">
-                <div class="galeria-overlay">
-                    <h3>Pátio Principal</h3>
-                    <p>Espaço amplo para recreação e atividades ao ar livre</p>
-                </div>
-            </div>
-            
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/patio2.jpg" alt="Área de Recreação">
-                <div class="galeria-overlay">
-                    <h3>Área de Recreação</h3>
-                    <p>Local seguro e divertido para as crianças brincarem</p>
-                </div>
-            </div>
-        </div>
-    </section>
+        <section id="galeria-principal">
+            <h1>Nossa Galeria</h1>
+            <p>Conheça nossos espaços e momentos do dia a dia na escola! Toque em uma foto para ampliar.</p>
+        </section>
 
-    <section id="galeria-salas">
-        <h2>🏫 Salas e Ambientes Internos</h2>
-        <p>Explore nossos ambientes internos, especialmente projetados para o aprendizado e desenvolvimento das crianças!</p>
-        <div class="galeria-grid">
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/sala1.jpg" alt="Sala de Aula 1">
-                <div class="galeria-overlay">
-                    <h3>Sala de Aula - Infantil</h3>
-                    <p>Ambiente acolhedor e preparado para os pequenos</p>
-                </div>
+        <section id="galeria-espacos">
+            <h2>Nossos Espaços</h2>
+            <div class="galeria-grid">
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/patio-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/patio-640.webp"
+                         srcset="/imagens/otimizadas/patio-640.webp 640w, /imagens/otimizadas/patio-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Pátio coberto com paredes decoradas com desenhos infantis">
+                </a>
+                <figcaption>Pátio coberto</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/patio2-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/patio2-640.webp"
+                         srcset="/imagens/otimizadas/patio2-640.webp 640w, /imagens/otimizadas/patio2-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Outra vista do pátio coberto, amplo e iluminado">
+                </a>
+                <figcaption>Espaço para recreação</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala3-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala3-640.webp"
+                         srcset="/imagens/otimizadas/sala3-640.webp 640w, /imagens/otimizadas/sala3-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Sala de aula com o painel Cantinho da Leitura">
+                </a>
+                <figcaption>Cantinho da Leitura</figcaption>
+            </figure>
             </div>
-            
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/sala2.jpg" alt="Sala de Aula 2">
-                <div class="galeria-overlay">
-                    <h3>Sala de Aula - Fundamental</h3>
-                    <p>Espaço moderno e equipado para o aprendizado</p>
-                </div>
+        </section>
+
+        <section id="galeria-educacao-infantil">
+            <h2>Educação Infantil</h2>
+            <div class="galeria-grid">
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala10-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala10-640.webp"
+                         srcset="/imagens/otimizadas/sala10-640.webp 640w, /imagens/otimizadas/sala10-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Crianças da Educação Infantil sentadas e sorrindo na sala de aula">
+                </a>
+                <figcaption>Turma reunida</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala11-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala11-640.webp"
+                         srcset="/imagens/otimizadas/sala11-640.webp 640w, /imagens/otimizadas/sala11-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Professoras com a turma da Educação Infantil">
+                </a>
+                <figcaption>Professoras e turma</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala6-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala6-640.webp"
+                         srcset="/imagens/otimizadas/sala6-640.webp 640w, /imagens/otimizadas/sala6-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Crianças desenhando juntas em uma mesa redonda">
+                </a>
+                <figcaption>Atividades em grupo</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala7-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala7-640.webp"
+                         srcset="/imagens/otimizadas/sala7-640.webp 640w, /imagens/otimizadas/sala7-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Crianças fazendo atividade em uma mesa redonda">
+                </a>
+                <figcaption>Aprender junto</figcaption>
+            </figure>
             </div>
-            
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/sala3.jpg" alt="Sala de Atividades">
-                <div class="galeria-overlay">
-                    <h3>Sala de Atividades</h3>
-                    <p>Local especial para atividades lúdicas e criativas</p>
-                </div>
+        </section>
+
+        <section id="galeria-fundamental">
+            <h2>Ensino Fundamental e Acompanhamento</h2>
+            <div class="galeria-grid">
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala1-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala1-640.webp"
+                         srcset="/imagens/otimizadas/sala1-640.webp 640w, /imagens/otimizadas/sala1-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Alunos do Ensino Fundamental fazendo atividade em suas carteiras">
+                </a>
+                <figcaption>Atividade em sala</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/prof3-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/prof3-640.webp"
+                         srcset="/imagens/otimizadas/prof3-640.webp 640w, /imagens/otimizadas/prof3-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Professora escrevendo a palavra GATO no quadro">
+                </a>
+                <figcaption>Alfabetização</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala4-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala4-640.webp"
+                         srcset="/imagens/otimizadas/sala4-640.webp 640w, /imagens/otimizadas/sala4-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Professora atendendo um aluno em sua mesa">
+                </a>
+                <figcaption>Acompanhamento individual</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/sala5-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/sala5-640.webp"
+                         srcset="/imagens/otimizadas/sala5-640.webp 640w, /imagens/otimizadas/sala5-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Professora orientando um aluno durante a aula">
+                </a>
+                <figcaption>Atenção a cada aluno</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/prof1-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/prof1-640.webp"
+                         srcset="/imagens/otimizadas/prof1-640.webp 640w, /imagens/otimizadas/prof1-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Professora preparando material das aulas">
+                </a>
+                <figcaption>Planejamento das aulas</figcaption>
+            </figure>
+            <figure class="galeria-item">
+                <a href="/imagens/otimizadas/prof2-1200.webp" class="galeria-link">
+                    <img src="/imagens/otimizadas/prof2-640.webp"
+                         srcset="/imagens/otimizadas/prof2-640.webp 640w, /imagens/otimizadas/prof2-1200.webp 1200w"
+                         sizes="(max-width: 767px) 100vw, 400px" width="640" height="480" loading="lazy" decoding="async"
+                         alt="Professora organizando atividades na sala">
+                </a>
+                <figcaption>Preparação das atividades</figcaption>
+            </figure>
             </div>
-            
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/sala4.jpg" alt="Biblioteca">
-                <div class="galeria-overlay">
-                    <h3>Biblioteca</h3>
-                    <p>Cantinho da leitura e descobertas literárias</p>
-                </div>
-            </div>
-            
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/sala5.jpg" alt="Sala de Arte">
-                <div class="galeria-overlay">
-                    <h3>Sala de Arte</h3>
-                    <p>Espaço dedicado à expressão artística e criatividade</p>
-                </div>
-            </div>
-            
-            <div class="galeria-item">
-                <img loading="lazy" src="imagens/sala6.jpg" alt="Refeitório">
-                <div class="galeria-overlay">
-                    <h3>Refeitório</h3>
-                    <p>Ambiente agradável para as refeições das crianças</p>
-                </div>
-            </div>
-        </div>
-    </section>
+        </section>
+    </main>
 
     <footer>
         <p>&copy; 2026 - Centro Educacional Letras e Cores - Todos os direitos reservados.</p>
-        <p>Rua Beira Rio, 15 - Cruz das Almas - Maceió/AL | (82) 99385-8882</p>
+        <p>Rua Beira Rio, 15 - Cruz das Almas - Maceió/AL | <a href="tel:+5582993858882">(82) 99385-8882</a></p>
         <p>
-            <a href="https://wa.me/5582993858882" target="_blank" rel="noopener">💬 Fale conosco pelo WhatsApp</a>
+            <a href="https://wa.me/5582993858882?text=Ol%C3%A1%21%20Gostaria%20de%20mais%20informa%C3%A7%C3%B5es%20sobre%20o%20Centro%20Educacional%20Letras%20e%20Cores." target="_blank" rel="noopener">💬 Fale conosco pelo WhatsApp</a>
         </p>
         <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600;">EVLux Digital</a></p>
     </footer>
+
+    <a class="whatsapp-flutuante" href="https://wa.me/5582993858882?text=Ol%C3%A1%21%20Gostaria%20de%20mais%20informa%C3%A7%C3%B5es%20sobre%20o%20Centro%20Educacional%20Letras%20e%20Cores." target="_blank" rel="noopener" aria-label="Conversar pelo WhatsApp">
+        <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.4.3-.4.8-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.1 5.1 0 0 0 1.1 2.7 11.7 11.7 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.6-.3z"/></svg>
+        <span>WhatsApp</span>
+    </a>
+
+    <script src="/site.js"></script>
 </body>
 </html>

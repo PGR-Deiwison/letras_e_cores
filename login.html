@@ -56,13 +56,70 @@
 
                 <div class="form-group">
                     <label for="senha">Senha:</label>
-                    <input type="password" id="senha" name="senha" required placeholder="Digite sua senha">
+                    <input type="password" id="senha" name="senha" required placeholder="Digite sua senha" autocomplete="current-password">
                 </div>
 
                 <button type="submit" class="btn-login">Entrar</button>
             </form>
 
-            <p class="forgot-password"><a href="#">Esqueceu sua senha?</a></p>
+            <p class="forgot-password" id="link-esqueci"><a href="#" id="abrirRecuperacao">Esqueceu sua senha?</a></p>
+
+            <!-- Recuperação de senha: código de 6 dígitos por email ou SMS -->
+            <div id="recuperarBox" style="display: none;">
+                <form id="recuperarPedidoForm" novalidate>
+                    <p style="margin-bottom: 18px; color: #444;">Informe seus dados e escolha onde quer receber o código para criar uma nova senha.</p>
+                    <div class="form-group">
+                        <label for="rec-usuario">Usuário:</label>
+                        <select id="rec-usuario" required>
+                            <option value="">Selecione o tipo de usuário</option>
+                            <option value="administrador">Administrador</option>
+                            <option value="secretaria">Secretaria</option>
+                            <option value="coordenador">Coordenação</option>
+                            <option value="professor">Professor</option>
+                            <option value="aluno">Aluno</option>
+                        </select>
+                    </div>
+                    <div class="form-group" id="rec-email-container">
+                        <label for="rec-email">Email cadastrado:</label>
+                        <input type="email" id="rec-email" placeholder="seu.email@escola.com" autocomplete="email">
+                    </div>
+                    <div class="form-group" id="rec-matricula-container" style="display: none;">
+                        <label for="rec-matricula">Matrícula:</label>
+                        <input type="text" id="rec-matricula" placeholder="Ex: ABC12345/2026">
+                    </div>
+                    <div class="form-group">
+                        <label>Receber o código por:</label>
+                        <div class="recuperar-canais" role="radiogroup">
+                            <label id="rec-label-email"><input type="radio" name="rec-canal" value="email" checked> ✉️ Email</label>
+                            <label id="rec-label-celular"><input type="radio" name="rec-canal" value="celular"> 📱 SMS no celular</label>
+                        </div>
+                        <p class="recuperar-aviso" id="rec-aviso-canais"></p>
+                    </div>
+                    <p class="recuperar-msg" id="rec-msg-pedido" role="alert"></p>
+                    <button type="submit" class="btn-login" id="rec-enviar">Enviar código</button>
+                </form>
+
+                <form id="recuperarCodigoForm" style="display: none;" novalidate>
+                    <p style="margin-bottom: 18px; color: #444;" id="rec-texto-enviado"></p>
+                    <div class="form-group">
+                        <label for="rec-codigo">Código recebido:</label>
+                        <input type="text" id="rec-codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-nova">Nova senha:</label>
+                        <input type="password" id="rec-nova" autocomplete="new-password" placeholder="Mínimo 8 caracteres">
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-confirma">Repita a nova senha:</label>
+                        <input type="password" id="rec-confirma" autocomplete="new-password">
+                    </div>
+                    <p class="recuperar-msg" id="rec-msg-codigo" role="alert"></p>
+                    <button type="submit" class="btn-login">Salvar nova senha</button>
+                    <p class="forgot-password"><button type="button" class="link-voltar" id="rec-reenviar">Não recebeu? Pedir outro código</button></p>
+                </form>
+
+                <p class="forgot-password"><button type="button" class="link-voltar" id="fecharRecuperacao">← Voltar para o login</button></p>
+            </div>
         </div>
 
         <!-- Modal para seleção de turma (Professor) -->
@@ -80,6 +137,7 @@
         <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600;">EVLux Digital</a></p>
     </footer>
 
+    <script src="olho-senha.js"></script>
     <script>
         function escaparHtml(valor) {
             return (valor == null ? '' : String(valor))
@@ -314,6 +372,148 @@
             });
         });
 
+        // ===== ESQUECEU SUA SENHA =====
+        let canaisRecuperacao = { email: true, celular: true };
+
+        function mostrarRecuperacao(ativo) {
+            const titulo = document.querySelector('.login-box h2');
+            document.getElementById('loginForm').style.display = ativo ? 'none' : 'block';
+            document.getElementById('link-esqueci').style.display = ativo ? 'none' : 'block';
+            document.getElementById('recuperarBox').style.display = ativo ? 'block' : 'none';
+            titulo.textContent = ativo ? 'Recuperar senha' : 'Acesso';
+            if (ativo) {
+                document.getElementById('recuperarPedidoForm').style.display = 'block';
+                document.getElementById('recuperarCodigoForm').style.display = 'none';
+                document.getElementById('rec-msg-pedido').textContent = '';
+                // Aproveita o que já foi digitado no login
+                const tipo = document.getElementById('usuario').value;
+                if (tipo) document.getElementById('rec-usuario').value = tipo;
+                document.getElementById('rec-email').value = document.getElementById('email').value.trim();
+                document.getElementById('rec-matricula').value = document.getElementById('matricula').value.trim();
+                alternarCamposRecuperacao();
+                carregarCanaisRecuperacao();
+            }
+        }
+
+        function alternarCamposRecuperacao() {
+            const aluno = document.getElementById('rec-usuario').value === 'aluno';
+            document.getElementById('rec-email-container').style.display = aluno ? 'none' : 'block';
+            document.getElementById('rec-matricula-container').style.display = aluno ? 'block' : 'none';
+            document.getElementById('rec-label-celular').lastChild.textContent =
+                aluno ? ' 📱 SMS no celular do responsável' : ' 📱 SMS no celular';
+            document.getElementById('rec-nova').placeholder = aluno ? 'Mínimo 6 caracteres' : 'Mínimo 8 caracteres';
+        }
+
+        async function carregarCanaisRecuperacao() {
+            try {
+                const r = await fetch(`${API_URL}/recuperar-senha/canais`);
+                if (r.ok) canaisRecuperacao = await r.json();
+            } catch (e) { /* mantém as duas opções; o servidor avisa se não der */ }
+            const avisos = [];
+            ['email', 'celular'].forEach(canal => {
+                const rotulo = document.getElementById('rec-label-' + canal);
+                const radio = rotulo.querySelector('input');
+                radio.disabled = !canaisRecuperacao[canal];
+                rotulo.classList.toggle('indisponivel', !canaisRecuperacao[canal]);
+                if (!canaisRecuperacao[canal]) avisos.push(canal === 'email' ? 'email' : 'SMS');
+            });
+            const marcado = document.querySelector('input[name="rec-canal"]:checked');
+            if (!marcado || marcado.disabled) {
+                const livre = document.querySelector('input[name="rec-canal"]:not(:disabled)');
+                if (livre) livre.checked = true;
+            }
+            document.getElementById('rec-aviso-canais').textContent = avisos.length === 2
+                ? 'A recuperação automática ainda não foi ativada pela escola. Procure a secretaria para redefinir sua senha.'
+                : (avisos.length ? `O envio por ${avisos[0]} ainda não está disponível.` : '');
+            document.getElementById('rec-enviar').disabled = avisos.length === 2;
+        }
+
+        function dadosIdentificacao() {
+            const tipo = document.getElementById('rec-usuario').value;
+            const dados = { tipo_usuario: tipo };
+            if (tipo === 'aluno') dados.matricula = document.getElementById('rec-matricula').value.trim();
+            else dados.email = document.getElementById('rec-email').value.trim();
+            return dados;
+        }
+
+        function msgRecuperacao(id, texto, ok) {
+            const p = document.getElementById(id);
+            p.textContent = texto;
+            p.className = 'recuperar-msg ' + (ok ? 'ok' : 'erro');
+        }
+
+        async function pedirCodigo(evento) {
+            if (evento) evento.preventDefault();
+            const dados = dadosIdentificacao();
+            const marcado = document.querySelector('input[name="rec-canal"]:checked');
+            if (!dados.tipo_usuario) return msgRecuperacao('rec-msg-pedido', 'Selecione o tipo de usuário.');
+            if (dados.tipo_usuario === 'aluno' ? !dados.matricula : !dados.email)
+                return msgRecuperacao('rec-msg-pedido', dados.tipo_usuario === 'aluno' ? 'Informe a matrícula.' : 'Informe o email.');
+            if (!marcado) return msgRecuperacao('rec-msg-pedido', 'Escolha email ou celular.');
+            dados.canal = marcado.value;
+            const botao = document.getElementById('rec-enviar');
+            botao.disabled = true;
+            msgRecuperacao('rec-msg-pedido', 'Enviando...', true);
+            try {
+                const r = await fetch(`${API_URL}/recuperar-senha/solicitar`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dados)
+                });
+                const corpo = await r.json().catch(() => ({}));
+                if (!r.ok) return msgRecuperacao('rec-msg-pedido', corpo.erro || 'Não foi possível enviar o código.');
+                msgRecuperacao('rec-msg-pedido', '');
+                document.getElementById('rec-texto-enviado').textContent =
+                    (corpo.mensagem || 'Código enviado.') + ' Digite o código e escolha sua nova senha.';
+                document.getElementById('recuperarPedidoForm').style.display = 'none';
+                document.getElementById('recuperarCodigoForm').style.display = 'block';
+                document.getElementById('rec-msg-codigo').textContent = '';
+                document.getElementById('rec-codigo').focus();
+            } catch (e) {
+                msgRecuperacao('rec-msg-pedido', 'Sem conexão com o servidor. Tente novamente.');
+            } finally {
+                botao.disabled = false;
+            }
+        }
+
+        async function confirmarCodigo(evento) {
+            evento.preventDefault();
+            const dados = dadosIdentificacao();
+            dados.codigo = document.getElementById('rec-codigo').value.replace(/\D/g, '');
+            dados.nova_senha = document.getElementById('rec-nova').value;
+            const confirma = document.getElementById('rec-confirma').value;
+            const minimo = dados.tipo_usuario === 'aluno' ? 6 : 8;
+            if (dados.codigo.length !== 6) return msgRecuperacao('rec-msg-codigo', 'O código tem 6 números.');
+            if (dados.nova_senha.length < minimo) return msgRecuperacao('rec-msg-codigo', `A nova senha deve ter pelo menos ${minimo} caracteres.`);
+            if (dados.nova_senha !== confirma) return msgRecuperacao('rec-msg-codigo', 'As duas senhas não são iguais.');
+            try {
+                const r = await fetch(`${API_URL}/recuperar-senha/confirmar`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dados)
+                });
+                const corpo = await r.json().catch(() => ({}));
+                if (!r.ok) return msgRecuperacao('rec-msg-codigo', corpo.erro || 'Não foi possível alterar a senha.');
+                // Volta ao login já preenchido com o tipo e o email/matrícula
+                document.getElementById('usuario').value = dados.tipo_usuario;
+                document.getElementById('usuario').dispatchEvent(new Event('change'));
+                if (dados.email) document.getElementById('email').value = dados.email;
+                if (dados.matricula) document.getElementById('matricula').value = dados.matricula;
+                document.getElementById('senha').value = '';
+                document.getElementById('recuperarCodigoForm').reset();
+                mostrarRecuperacao(false);
+                alert('✅ ' + (corpo.mensagem || 'Senha alterada. Entre com a nova senha.'));
+                document.getElementById('senha').focus();
+            } catch (e) {
+                msgRecuperacao('rec-msg-codigo', 'Sem conexão com o servidor. Tente novamente.');
+            }
+        }
+
+        document.getElementById('abrirRecuperacao').addEventListener('click', e => { e.preventDefault(); mostrarRecuperacao(true); });
+        document.getElementById('fecharRecuperacao').addEventListener('click', () => mostrarRecuperacao(false));
+        document.getElementById('rec-usuario').addEventListener('change', alternarCamposRecuperacao);
+        document.getElementById('recuperarPedidoForm').addEventListener('submit', pedirCodigo);
+        document.getElementById('recuperarCodigoForm').addEventListener('submit', confirmarCodigo);
+        document.getElementById('rec-reenviar').addEventListener('click', () => {
+            document.getElementById('recuperarCodigoForm').style.display = 'none';
+            document.getElementById('recuperarPedidoForm').style.display = 'block';
+        });
     </script>
 </body>
 </html>

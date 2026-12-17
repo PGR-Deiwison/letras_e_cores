@@ -62,8 +62,32 @@ LOGIN_BLOQUEIO_MINUTOS = int(os.getenv('LOGIN_BLOQUEIO_MINUTOS', 15))
 
 # ===== CONFIGURAÇÕES DE ADMINISTRADOR =====
 # Usadas apenas para criar o primeiro administrador; depois disso a senha fica no banco (hash)
-ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'admin@escola.com')
-ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', _ADMIN_SENHA_PADRAO)
+# .strip(): um espaço ou quebra de linha colado sem querer no painel do Render gravava uma senha
+# que ninguém conseguia digitar (a tela de login descarta espaços nas pontas).
+ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'admin@escola.com').strip().lower()
+ADMIN_PASSWORD = os.getenv('ADMIN_PASSWORD', _ADMIN_SENHA_PADRAO).strip()
+# Recuperação de acesso: com ADMIN_REDEFINIR_SENHA=sim, ao iniciar o sistema a conta ADMIN_EMAIL
+# volta a ser administrador ativo com a senha ADMIN_PASSWORD (é criada se não existir) e os
+# bloqueios de login dela são apagados. Depois de entrar, apague a variável no Render.
+ADMIN_REDEFINIR_SENHA = os.getenv('ADMIN_REDEFINIR_SENHA', '').strip().lower() in ('sim', 'true', '1', 'yes')
+
+# ===== RECUPERAÇÃO DE SENHA ("Esqueceu sua senha?") =====
+RECUPERACAO_CODIGO_MINUTOS = int(os.getenv('RECUPERACAO_CODIGO_MINUTOS', 15))
+RECUPERACAO_MAX_TENTATIVAS = 5        # tentativas de digitar o código antes de ele ser invalidado
+RECUPERACAO_MAX_PEDIDOS = 5           # pedidos de código por pessoa/IP antes do bloqueio temporário
+
+# Envio por email (SMTP). Ex.: Gmail -> SMTP_HOST=smtp.gmail.com, SMTP_PORTA=587, SMTP_USUARIO=conta@gmail.com,
+# SMTP_SENHA=<senha de app do Google>. Email da HostGator -> SMTP_HOST=mail.seudominio.com.br, porta 465.
+SMTP_HOST = os.getenv('SMTP_HOST', '').strip()
+SMTP_PORTA = int(os.getenv('SMTP_PORTA', os.getenv('SMTP_PORT', 587)))
+SMTP_USUARIO = os.getenv('SMTP_USUARIO', os.getenv('SMTP_USER', '')).strip()
+SMTP_SENHA = os.getenv('SMTP_SENHA', os.getenv('SMTP_PASSWORD', '')).strip()
+SMTP_REMETENTE = os.getenv('SMTP_REMETENTE', '').strip() or SMTP_USUARIO
+
+# Envio por SMS (Twilio). Sem estas três variáveis a opção "celular" aparece desativada na tela.
+TWILIO_ACCOUNT_SID = os.getenv('TWILIO_ACCOUNT_SID', '').strip()
+TWILIO_AUTH_TOKEN = os.getenv('TWILIO_AUTH_TOKEN', '').strip()
+TWILIO_NUMERO = os.getenv('TWILIO_NUMERO', '').strip()   # número de origem no formato +5582...
 
 # ===== UPLOADS =====
 FOTOS_DIR = os.getenv('FOTOS_DIR', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fotos_alunos'))

@@ -7,6 +7,7 @@ automaticamente para '%s' quando o banco é PostgreSQL. Todas as consultas
 retornam dicionários (nunca tuplas) e nunca expõem hashes de senha.
 """
 
+import hmac
 import os
 import random
 import re
@@ -226,6 +227,7 @@ _TABELAS = [
         email TEXT UNIQUE NOT NULL,
         senha TEXT NOT NULL,
         papel TEXT NOT NULL,
+        celular TEXT,
         ativo BOOLEAN DEFAULT {TRUE},
         ultimo_login {TS},
         data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
@@ -233,6 +235,17 @@ _TABELAS = [
     '''CREATE TABLE IF NOT EXISTS tokens_revogados (
         jti TEXT PRIMARY KEY,
         expira_em {TS} NOT NULL
+    )''',
+    '''CREATE TABLE IF NOT EXISTS recuperacao_senha (
+        id {PK},
+        tipo TEXT NOT NULL,
+        usuario_id INTEGER NOT NULL,
+        canal TEXT NOT NULL,
+        codigo_hash TEXT NOT NULL,
+        expira_em {TS} NOT NULL,
+        tentativas INTEGER NOT NULL DEFAULT 0,
+        usado INTEGER NOT NULL DEFAULT 0,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
     )''',
     '''CREATE TABLE IF NOT EXISTS login_tentativas (
         chave TEXT PRIMARY KEY,
@@ -275,6 +288,7 @@ _INDICES = [
 
 # Colunas que bancos criados em versões anteriores podem não ter
 _COLUNAS_BASE = {
+    'usuarios': {'celular': 'TEXT'},
     'alunos': {'foto': 'TEXT'},
     'alunos_mortos': {'senha': 'TEXT', 'foto': 'TEXT'},
     'professores_mortos': {'senha': 'TEXT'},
@@ -482,19 +496,35 @@ class BancoDados(AcademicoMixin):
             return None
         return self.criar_usuario(nome, email, senha, 'administrador')
 
-    def criar_usuario(self, nome: str, email: str, senha: str, papel: str) -> int:
+    def criar_usuario(self, nome: str, email: str, senha: str, papel: str, celular: str = '') -> int:
         if papel not in PAPEIS_STAFF:
             raise ErroNegocio('Perfil inválido')
         try:
             with self.transacao() as t:
                 return t.inserir(
-                    'INSERT INTO usuarios (nome, email, senha, papel) VALUES (?, ?, ?, ?)',
-                    (nome, email.lower(), self.hash_senha(senha), papel))
+                    'INSERT INTO usuarios (nome, email, senha, papel, celular) VALUES (?, ?, ?, ?, ?)',
+                    (nome, email.lower(), self.hash_senha(senha), papel, _nulo(celular)))
         except ERROS_INTEGRIDADE:
             raise ErroNegocio('Email já cadastrado')
 
+    def redefinir_administrador(self, email: str, senha: str, nome: str = 'Administrador') -> int:
+        """Recuperação de acesso pelo Render (ADMIN_REDEFINIR_SENHA): a conta `email` volta a ser
+        administrador ativo com a senha informada; é criada se ainda não existir."""
+        email = email.strip().lower()
+        with self.transacao() as t:
+            existente = t.um('SELECT id FROM usuarios WHERE email = ?', (email,))
+            if existente:
+                t.executar('UPDATE usuarios SET senha = ?, papel = ?, ativo = ? WHERE id = ?',
+                           (self.hash_senha(senha), 'administrador', True, existente['id']))
+                usuario_id = existente['id']
+            else:
+                usuario_id = t.inserir('INSERT INTO usuarios (nome, email, senha, papel) VALUES (?, ?, ?, ?)',
+                                       (nome, email, self.hash_senha(senha), 'administrador'))
+            t.executar('DELETE FROM login_tentativas WHERE chave LIKE ?', (f'%|{email}',))
+        return usuario_id
+
     def listar_usuarios(self) -> List[Dict]:
-        return self.consultar('SELECT id, nome, email, papel, ativo, ultimo_login, data_cadastro '
+        return self.consultar('SELECT id, nome, email, celular, papel, ativo, ultimo_login, data_cadastro '
                               'FROM usuarios ORDER BY nome')
 
     def obter_usuario_por_id(self, usuario_id: int) -> Optional[Dict]:
@@ -508,7 +538,7 @@ class BancoDados(AcademicoMixin):
         return outros['total'] == 0
 
     def atualizar_usuario(self, usuario_id: int, nome=None, email=None, senha=None,
-                          papel=None, ativo=None) -> bool:
+                          papel=None, ativo=None, celular=None) -> bool:
         if papel is not None and papel not in PAPEIS_STAFF:
             raise ErroNegocio('Perfil inválido')
         campos, valores = [], []
@@ -520,6 +550,8 @@ class BancoDados(AcademicoMixin):
             campos.append('senha = ?'); valores.append(self.hash_senha(senha))
         if papel is not None:
             campos.append('papel = ?'); valores.append(papel)
+        if celular is not None:
+            campos.append('celular = ?'); valores.append(_nulo(celular))
         if ativo is not None:
             campos.append('ativo = ?'); valores.append(bool(ativo))
         if not campos:
@@ -584,6 +616,64 @@ class BancoDados(AcademicoMixin):
 
     def limpar_falhas_login(self, chave: str):
         self.executar('DELETE FROM login_tentativas WHERE chave = ?', (chave,))
+
+    # ===== RECUPERAÇÃO DE SENHA POR CÓDIGO (email ou celular) =====
+
+    def conta_para_recuperacao(self, tipo: str, identificador: str) -> Optional[Dict]:
+        """Conta ativa do perfil escolhido, com o email e o celular para onde o código pode ir.
+        Professores e equipe usam o email; alunos, a matrícula (o celular é o telefone do responsável)."""
+        identificador = identificador.strip()
+        if tipo in PAPEIS_STAFF:
+            conta = self.um('SELECT id, nome, email, celular, papel FROM usuarios WHERE email = ? AND ativo = ?',
+                            (identificador.lower(), True))
+            if not conta:
+                return None
+            tipo = conta['papel']   # como no login, qualquer perfil da equipe serve para achar a conta
+        elif tipo == 'professor':
+            conta = self.um('SELECT id, nome, email, celular FROM professores WHERE email = ?',
+                            (identificador.lower(),))
+        elif tipo == 'aluno':
+            conta = self.um('SELECT id, nome, email, telefone AS celular FROM alunos WHERE matricula = ?',
+                            (identificador.upper(),))
+        else:
+            return None
+        if not conta:
+            return None
+        return {'tipo': tipo, 'id': conta['id'], 'nome': conta['nome'],
+                'email': conta['email'] or '', 'celular': conta['celular'] or ''}
+
+    def criar_codigo_recuperacao(self, tipo: str, usuario_id: int, canal: str, codigo_hash: str,
+                                 minutos: int) -> None:
+        """Guarda só o hash do código. Um pedido novo invalida os códigos anteriores da conta."""
+        with self.transacao() as t:
+            t.executar('DELETE FROM recuperacao_senha WHERE expira_em < ?', (_ts(_agora()),))
+            t.executar('UPDATE recuperacao_senha SET usado = 1 WHERE tipo = ? AND usuario_id = ?',
+                       (tipo, usuario_id))
+            t.executar('INSERT INTO recuperacao_senha (tipo, usuario_id, canal, codigo_hash, expira_em) '
+                       'VALUES (?, ?, ?, ?, ?)',
+                       (tipo, usuario_id, canal, codigo_hash, _ts(_agora() + timedelta(minutes=minutos))))
+
+    def redefinir_senha_com_codigo(self, tipo: str, usuario_id: int, codigo_hash: str, nova_senha: str,
+                                   max_tentativas: int) -> bool:
+        """Confere o código mais recente da conta e, se estiver certo e no prazo, troca a senha."""
+        with self.transacao() as t:
+            pedido = t.um('SELECT id, codigo_hash, expira_em, tentativas FROM recuperacao_senha '
+                          'WHERE tipo = ? AND usuario_id = ? AND usado = 0 ORDER BY id DESC',
+                          (tipo, usuario_id))
+            if not pedido or datetime.fromisoformat(str(pedido['expira_em'])) < _agora():
+                return False
+            if pedido['tentativas'] >= max_tentativas:
+                return False
+            if not hmac.compare_digest(pedido['codigo_hash'], codigo_hash):
+                tentativas = pedido['tentativas'] + 1
+                t.executar('UPDATE recuperacao_senha SET tentativas = ?, usado = ? WHERE id = ?',
+                           (tentativas, 1 if tentativas >= max_tentativas else 0, pedido['id']))
+                return False
+            t.executar('UPDATE recuperacao_senha SET usado = 1 WHERE tipo = ? AND usuario_id = ?',
+                       (tipo, usuario_id))
+            tabela = self._TABELA_POR_TIPO[tipo]
+            t.executar(f'UPDATE {tabela} SET senha = ? WHERE id = ?', (self.hash_senha(nova_senha), usuario_id))
+        return True
 
     def revogar_token(self, jti: str, expira_em: datetime):
         with self.transacao() as t:

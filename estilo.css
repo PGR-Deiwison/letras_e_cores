@@ -2188,3 +2188,107 @@ footer a:hover {
     transform: translateY(-1px);
     box-shadow: 0 4px 15px rgba(74, 124, 89, 0.2);
 }
+
+/* ===== Campo de senha com botão de mostrar/ocultar (olho) ===== */
+.campo-senha {
+    position: relative;
+}
+
+.campo-senha input {
+    padding-right: 52px !important;
+}
+
+.btn-olho {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    transform: translateY(-50%);
+    width: 42px;
+    height: 42px;
+    border: none;
+    background: transparent;
+    color: #4a7c59;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-olho:hover,
+.btn-olho:focus-visible {
+    background: rgba(74, 124, 89, 0.12);
+    outline: none;
+}
+
+.btn-olho svg {
+    width: 22px;
+    height: 22px;
+}
+
+/* ===== Recuperação de senha ===== */
+.recuperar-canais {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.recuperar-canais label {
+    flex: 1 1 140px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 2px solid #ddd;
+    border-radius: 10px;
+    background: white;
+    cursor: pointer;
+    font-weight: 600;
+    color: #2c5530;
+    margin: 0;
+}
+
+.recuperar-canais label:has(input:checked) {
+    border-color: #4a7c59;
+    background: #eef7f0;
+}
+
+.recuperar-canais label.indisponivel {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.recuperar-canais input {
+    width: auto !important;
+    margin: 0;
+}
+
+.recuperar-aviso {
+    font-size: 0.9rem;
+    color: #666;
+    margin-top: 8px;
+}
+
+.recuperar-msg {
+    min-height: 1.2em;
+    margin: 10px 0;
+    font-size: 0.95rem;
+}
+
+.recuperar-msg.ok { color: #1e7e34; }
+.recuperar-msg.erro { color: #c82333; }
+
+.link-voltar {
+    background: none;
+    border: none;
+    color: #4a7c59;
+    font-weight: 500;
+    cursor: pointer;
+    font-size: 1rem;
+    padding: 0;
+    text-decoration: none;
+}
+
+.link-voltar:hover { text-decoration: underline; }
+
+.link-voltar, .btn-olho { box-shadow: none !important; }

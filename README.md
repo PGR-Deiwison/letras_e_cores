@@ -20,7 +20,9 @@ frequência, atividades, ano letivo, rematrícula, ficha individual, histórico 
 - **Professor:** diário (chamada e notas) e agenda das turmas em que leciona.
 - **Aluno:** atividades, frequência, notas, ficha e boletim.
 
-Todos os perfis trocam a própria senha pelo botão **🔑 Senha** no topo da tela.
+Todos os perfis trocam a própria senha pelo botão **🔑 Senha** no topo da tela. Quem esqueceu a senha
+usa **Esqueceu sua senha?** na tela de acesso e recebe um código de 6 dígitos por email ou SMS
+(professores e equipe no email/celular do cadastro; alunos no email do aluno ou no celular do responsável).
 
 ## Rodar localmente
 
@@ -70,6 +72,7 @@ Veja [DEPLOY_SUPABASE_RENDER.md](DEPLOY_SUPABASE_RENDER.md). Em resumo:
 |---|---|
 | `POST /api/login`, `POST /api/logout` | Entrar e sair |
 | `POST /api/alterar-senha` | Trocar a própria senha |
+| `POST /api/recuperar-senha/solicitar`, `POST /api/recuperar-senha/confirmar` | Esqueceu a senha: código por email ou SMS |
 | `GET /api/health` | Situação do app e do banco |
 | `GET /api/backup` | Cópia de segurança em JSON (administrador) |
 | `GET /api/auditoria` | Registro de atividades (administrador) |

@@ -43,6 +43,10 @@
             if (e.key === 'Escape') { fechar(); document.removeEventListener('keydown', esc); }
         });
         document.getElementById('troca-senha-form').addEventListener('submit', enviar);
+        if (window.adicionarOlhoSenha) {
+            ['troca-senha-atual', 'troca-senha-nova', 'troca-senha-confirma']
+                .forEach(id => window.adicionarOlhoSenha(document.getElementById(id)));
+        }
         document.getElementById('troca-senha-atual').focus();
     }
 

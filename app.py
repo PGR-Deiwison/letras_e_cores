@@ -24,7 +24,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import config
-from banco_dados import BancoDados, ErroNegocio, ErroPendencias, PAPEIS_STAFF, validar_senha
+from banco_dados import BancoDados, ErroNegocio, ErroPendencias, EXIBICOES_SITE, PAPEIS_STAFF, validar_senha
 from calendario import eh_dia_util, feriados_nacionais  # noqa: F401
 from academico import PARENTESCOS
 import envio
@@ -192,6 +192,13 @@ def data_iso(valor, rotulo, obrigatorio=False):
         datetime.strptime(valor, '%Y-%m-%d')
     except ValueError:
         raise ErroNegocio(f'{rotulo} inválida (use AAAA-MM-DD)')
+    return valor
+
+
+def exibicao_site(valor):
+    valor = str(valor or '').strip()
+    if valor not in EXIBICOES_SITE:
+        raise ErroNegocio('Opção de exibição no site inválida')
     return valor
 
 
@@ -771,7 +778,8 @@ def criar_professor():
     cpf = cpf_formatado(texto(dados, 'cpf', 20))
     nascimento = data_iso(dados.get('data_nascimento'), 'Data de nascimento')
     novo_id = db.adicionar_professor(nome, email, senha, cpf, nascimento, texto(dados, 'celular', 30),
-                                     texto(dados, 'endereco', 250), texto(dados, 'foto', 250))
+                                     texto(dados, 'endereco', 250), texto(dados, 'foto', 250),
+                                     exibicao_site(dados.get('site_exibicao') or 'turma'))
     for disciplina_id in dados.get('disciplinas') or []:
         db.adicionar_disciplina_professor(novo_id, inteiro(disciplina_id, 'Disciplina'))
     for serie_id in dados.get('series') or []:
@@ -802,6 +810,8 @@ def editar_professor(professor_id):
             campos['cpf'] = cpf_formatado(texto(dados, 'cpf', 20))
         if 'data_nascimento' in dados:
             campos['data_nascimento'] = data_iso(dados.get('data_nascimento'), 'Data de nascimento')
+        if dados.get('site_exibicao'):
+            campos['site_exibicao'] = exibicao_site(dados['site_exibicao'])
         senha = texto(dados, 'senha', 128)
         if senha:
             mensagem = validar_senha(senha, config.SENHA_MIN_LENGTH)
@@ -822,6 +832,110 @@ def deletar_professor(professor_id):
         return erro('Professor não encontrado', 404)
     auditar('excluir_professor', 'professores', professor_id, motivo)
     return jsonify({'sucesso': True, 'mensagem': 'Professor movido para o arquivo morto'}), 200
+
+
+# ===== SITE PÚBLICO =====
+# Rotas sem login usadas pelas páginas Equipe e Eventos. Só devolvem dados públicos
+# (primeiro nome, turma, matéria, função e eventos); a escola gerencia tudo pelo painel.
+
+def _hoje_maceio():
+    # Maceió fica em UTC-3 o ano todo (sem horário de verão)
+    return datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
+
+
+def _resposta_publica(dados):
+    resposta = jsonify(dados)
+    resposta.headers['Cache-Control'] = 'public, max-age=300'
+    return resposta, 200
+
+
+@app.route('/api/site/equipe', methods=['GET'])
+def site_equipe():
+    return _resposta_publica(db.equipe_publica())
+
+
+@app.route('/api/site/eventos', methods=['GET'])
+def site_eventos():
+    eventos = [{k: e[k] for k in ('titulo', 'descricao', 'data', 'horario')}
+               for e in db.listar_eventos(a_partir_de=_hoje_maceio())]
+    return _resposta_publica(eventos)
+
+
+def _dados_evento():
+    dados = corpo_json()
+    return dict(titulo=texto(dados, 'titulo', 120, True, 'Título'),
+                data=data_iso(dados.get('data'), 'Data', obrigatorio=True),
+                descricao=texto(dados, 'descricao', 600),
+                horario=texto(dados, 'horario', 60))
+
+
+@app.route('/api/eventos', methods=['GET'])
+@requer_papel(*STAFF)
+def listar_eventos():
+    return jsonify(db.listar_eventos()), 200
+
+
+@app.route('/api/eventos', methods=['POST'])
+@requer_papel(*STAFF)
+def criar_evento():
+    novo_id = db.adicionar_evento(**_dados_evento())
+    auditar('criar_evento', 'eventos', novo_id)
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': 'Evento publicado no site'}), 201
+
+
+@app.route('/api/eventos/<int:evento_id>', methods=['PUT'])
+@requer_papel(*STAFF)
+def editar_evento(evento_id):
+    if not db.editar_evento(evento_id, **_dados_evento()):
+        return erro('Evento não encontrado', 404)
+    auditar('editar_evento', 'eventos', evento_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Evento atualizado'}), 200
+
+
+@app.route('/api/eventos/<int:evento_id>', methods=['DELETE'])
+@requer_papel(*STAFF)
+def excluir_evento(evento_id):
+    if not db.excluir_evento(evento_id):
+        return erro('Evento não encontrado', 404)
+    auditar('excluir_evento', 'eventos', evento_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Evento removido do site'}), 200
+
+
+def _dados_apoio():
+    dados = corpo_json()
+    return (texto(dados, 'nome', 150, True, 'Nome'), texto(dados, 'funcao', 80, True, 'Função'))
+
+
+@app.route('/api/equipe-apoio', methods=['GET'])
+@requer_papel(*STAFF)
+def listar_equipe_apoio():
+    return jsonify(db.listar_equipe_apoio()), 200
+
+
+@app.route('/api/equipe-apoio', methods=['POST'])
+@requer_papel(*GESTAO)
+def criar_equipe_apoio():
+    novo_id = db.adicionar_equipe_apoio(*_dados_apoio())
+    auditar('criar_equipe_apoio', 'equipe_apoio', novo_id)
+    return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': 'Pessoa adicionada à equipe de apoio'}), 201
+
+
+@app.route('/api/equipe-apoio/<int:membro_id>', methods=['PUT'])
+@requer_papel(*GESTAO)
+def editar_equipe_apoio(membro_id):
+    if not db.editar_equipe_apoio(membro_id, *_dados_apoio()):
+        return erro('Registro não encontrado', 404)
+    auditar('editar_equipe_apoio', 'equipe_apoio', membro_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Equipe de apoio atualizada'}), 200
+
+
+@app.route('/api/equipe-apoio/<int:membro_id>', methods=['DELETE'])
+@requer_papel(*GESTAO)
+def excluir_equipe_apoio(membro_id):
+    if not db.excluir_equipe_apoio(membro_id):
+        return erro('Registro não encontrado', 404)
+    auditar('excluir_equipe_apoio', 'equipe_apoio', membro_id)
+    return jsonify({'sucesso': True, 'mensagem': 'Pessoa removida da equipe de apoio'}), 200
 
 
 # ===== DISCIPLINAS E SÉRIES =====

@@ -666,6 +666,14 @@ button:hover {
     font-size: 0.95rem;
 }
 
+/* Mensagem das páginas Equipe e Eventos enquanto carregam ou quando não há registros */
+.site-aviso {
+    grid-column: 1 / -1;
+    color: #666;
+    text-align: center;
+    padding: 20px;
+}
+
 .apoio-list {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));

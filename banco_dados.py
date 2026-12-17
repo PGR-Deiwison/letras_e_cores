@@ -265,6 +265,21 @@ _TABELAS = [
     )''',
     # Fotos e outros arquivos enviados: ficam no banco para não sumirem quando o
     # disco temporário do servidor (Render) é apagado.
+    # Site público: eventos e equipe de apoio cadastrados pela escola no painel
+    '''CREATE TABLE IF NOT EXISTS eventos (
+        id {PK},
+        titulo TEXT NOT NULL,
+        descricao TEXT,
+        data DATE NOT NULL,
+        horario TEXT,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
+    '''CREATE TABLE IF NOT EXISTS equipe_apoio (
+        id {PK},
+        nome TEXT NOT NULL,
+        funcao TEXT NOT NULL,
+        data_cadastro {TS} DEFAULT CURRENT_TIMESTAMP
+    )''',
     '''CREATE TABLE IF NOT EXISTS arquivos (
         nome TEXT PRIMARY KEY,
         tipo TEXT NOT NULL,
@@ -289,6 +304,8 @@ _INDICES = [
 # Colunas que bancos criados em versões anteriores podem não ter
 _COLUNAS_BASE = {
     'usuarios': {'celular': 'TEXT'},
+    # Como o professor aparece na página Equipe do site: 'turma', 'materia' ou 'oculto'
+    'professores': {'site_exibicao': "TEXT DEFAULT 'turma'"},
     'alunos': {'foto': 'TEXT'},
     'alunos_mortos': {'senha': 'TEXT', 'foto': 'TEXT'},
     'professores_mortos': {'senha': 'TEXT'},
@@ -300,7 +317,9 @@ _COLUNAS_MIGRACAO = {tabela: {**_COLUNAS_BASE.get(tabela, {}), **COLUNAS_ACADEMI
                      for tabela in {*_COLUNAS_BASE, *COLUNAS_ACADEMICO}}
 
 _CAMPOS_PROFESSOR = ('id', 'nome', 'email', 'cpf', 'data_nascimento', 'celular',
-                     'endereco', 'foto', 'data_cadastro')
+                     'endereco', 'foto', 'site_exibicao', 'data_cadastro')
+
+EXIBICOES_SITE = ('turma', 'materia', 'oculto')
 _CAMPOS_ALUNO = ('a.id', 'a.nome', 'a.email', 'a.matricula', 'a.cpf', 'a.cpf_responsavel',
                  'a.endereco', 'a.serie_id', 'a.data_nascimento', 'a.responsavel',
                  'a.telefone', 'a.foto', 'a.situacao', 'a.naturalidade', 'a.data_cadastro')
@@ -705,25 +724,27 @@ class BancoDados(AcademicoMixin):
 
     def adicionar_professor(self, nome: str, email: str, senha: str, cpf: str = '',
                             data_nascimento: str = '', celular: str = '', endereco: str = '',
-                            foto: str = '') -> int:
+                            foto: str = '', site_exibicao: str = 'turma') -> int:
         try:
             with self.transacao() as t:
                 return t.inserir(
-                    '''INSERT INTO professores (nome, email, senha, cpf, data_nascimento, celular, endereco, foto)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                    '''INSERT INTO professores (nome, email, senha, cpf, data_nascimento, celular, endereco, foto,
+                                                site_exibicao)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                     (nome, email.lower(), self.hash_senha(senha), _nulo(cpf), _nulo(data_nascimento),
-                     _nulo(celular), _nulo(endereco), _nulo(foto)))
+                     _nulo(celular), _nulo(endereco), _nulo(foto), site_exibicao or 'turma'))
         except ERROS_INTEGRIDADE:
             raise ErroNegocio('Email já cadastrado')
 
     def atualizar_professor(self, professor_id: int, nome=None, email=None, cpf=None,
                             data_nascimento=None, celular=None, endereco=None, foto=None,
-                            senha=None) -> bool:
+                            senha=None, site_exibicao=None) -> bool:
         campos, valores = [], []
         for coluna, valor, obrigatorio in (
                 ('nome', nome, True), ('email', email, True), ('cpf', cpf, False),
                 ('data_nascimento', data_nascimento, False), ('celular', celular, False),
-                ('endereco', endereco, False), ('foto', foto, False)):
+                ('endereco', endereco, False), ('foto', foto, False),
+                ('site_exibicao', site_exibicao, True)):
             if valor is None or (obrigatorio and not _nulo(valor)):
                 continue
             if coluna == 'email':
@@ -927,6 +948,91 @@ class BancoDados(AcademicoMixin):
             for tabela in ('professor_disciplina_serie', 'professor_serie', 'atividades'):
                 t.executar(f'DELETE FROM {tabela} WHERE serie_id = ?', (serie_id,))
             return t.executar('DELETE FROM series WHERE id = ?', (serie_id,)) > 0
+
+    # ===== SITE PÚBLICO (página Equipe e página Eventos) =====
+    # Só saem daqui dados que podem ser públicos: primeiro nome, turma, matéria e função.
+
+    _TITULOS = {'prof', 'prof.', 'profª', 'profª.', 'profa', 'profa.', 'professor', 'professora'}
+
+    @classmethod
+    def _primeiro_nome(cls, nome: str) -> str:
+        """Primeiro nome, ignorando títulos como "Profª" digitados no cadastro."""
+        partes = [p for p in (nome or '').split() if p.lower() not in cls._TITULOS]
+        return partes[0] if partes else ''
+
+    def equipe_publica(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Professores (por turma ou por matéria) e equipe de apoio, sem nenhum dado pessoal."""
+        turmas = self.consultar(
+            """SELECT p.id, s.nome FROM professores p
+               JOIN professor_serie ps ON ps.professor_id = p.id
+               JOIN series s ON s.id = ps.serie_id
+               LEFT JOIN anos_letivos al ON al.id = s.ano_letivo_id
+               LEFT JOIN niveis n ON n.id = s.nivel_id
+               WHERE (al.status IS NULL OR al.status != 'encerrado')
+               ORDER BY COALESCE(n.ordem, 999), s.nome""")
+        materias = self.consultar(
+            """SELECT pd.professor_id AS id, d.nome FROM professor_disciplina pd
+               JOIN disciplinas d ON d.id = pd.disciplina_id
+               UNION
+               SELECT pds.professor_id AS id, d.nome FROM professor_disciplina_serie pds
+               JOIN disciplinas d ON d.id = pds.disciplina_id
+               ORDER BY nome""")
+        por_id: Dict[str, Dict[int, List[str]]] = {'turma': {}, 'materia': {}}
+        for chave, linhas in (('turma', turmas), ('materia', materias)):
+            for linha in linhas:
+                lista = por_id[chave].setdefault(linha['id'], [])
+                if linha['nome'] not in lista:
+                    lista.append(linha['nome'])
+        resultado: Dict[str, List[Dict[str, Any]]] = {'professores': [], 'especialistas': [], 'apoio': []}
+        for prof in self.consultar('SELECT id, nome, site_exibicao FROM professores ORDER BY nome'):
+            modo = prof.get('site_exibicao') or 'turma'
+            if modo == 'turma' and por_id['turma'].get(prof['id']):
+                resultado['professores'].append({'_id': prof['id'], 'nome': self._primeiro_nome(prof['nome']),
+                                                 'turmas': por_id['turma'][prof['id']]})
+            elif modo == 'materia' and por_id['materia'].get(prof['id']):
+                resultado['especialistas'].append({'nome': self._primeiro_nome(prof['nome']),
+                                                   'materias': por_id['materia'][prof['id']]})
+        # Professores na ordem das turmas (Infantil antes do 1º ano...), especialistas pela matéria
+        ordem_turma = {prof_id: i for i, prof_id in enumerate(por_id['turma'])}
+        resultado['professores'].sort(key=lambda p: ordem_turma[p.pop('_id')])
+        resultado['especialistas'].sort(key=lambda p: (p['materias'][0], p['nome']))
+        resultado['apoio'] = [{'nome': self._primeiro_nome(m['nome']), 'funcao': m['funcao']}
+                              for m in self.listar_equipe_apoio()]
+        return resultado
+
+    def listar_equipe_apoio(self) -> List[Dict]:
+        return self.consultar('SELECT id, nome, funcao FROM equipe_apoio ORDER BY funcao, nome')
+
+    def adicionar_equipe_apoio(self, nome: str, funcao: str) -> int:
+        with self.transacao() as t:
+            return t.inserir('INSERT INTO equipe_apoio (nome, funcao) VALUES (?, ?)', (nome, funcao))
+
+    def editar_equipe_apoio(self, membro_id: int, nome: str, funcao: str) -> bool:
+        return self.executar('UPDATE equipe_apoio SET nome = ?, funcao = ? WHERE id = ?',
+                             (nome, funcao, membro_id)) > 0
+
+    def excluir_equipe_apoio(self, membro_id: int) -> bool:
+        return self.executar('DELETE FROM equipe_apoio WHERE id = ?', (membro_id,)) > 0
+
+    def listar_eventos(self, a_partir_de: Optional[str] = None) -> List[Dict]:
+        """Eventos em ordem de data; com a_partir_de (AAAA-MM-DD), só os daquela data em diante."""
+        if a_partir_de:
+            return self.consultar('SELECT id, titulo, descricao, data, horario FROM eventos '
+                                  'WHERE data >= ? ORDER BY data, id', (a_partir_de,))
+        return self.consultar('SELECT id, titulo, descricao, data, horario FROM eventos ORDER BY data DESC, id')
+
+    def adicionar_evento(self, titulo: str, data: str, descricao: str = '', horario: str = '') -> int:
+        with self.transacao() as t:
+            return t.inserir('INSERT INTO eventos (titulo, descricao, data, horario) VALUES (?, ?, ?, ?)',
+                             (titulo, _nulo(descricao), data, _nulo(horario)))
+
+    def editar_evento(self, evento_id: int, titulo: str, data: str, descricao: str = '',
+                      horario: str = '') -> bool:
+        return self.executar('UPDATE eventos SET titulo = ?, descricao = ?, data = ?, horario = ? WHERE id = ?',
+                             (titulo, _nulo(descricao), data, _nulo(horario), evento_id)) > 0
+
+    def excluir_evento(self, evento_id: int) -> bool:
+        return self.executar('DELETE FROM eventos WHERE id = ?', (evento_id,)) > 0
 
     # ===== DISCIPLINAS =====
 

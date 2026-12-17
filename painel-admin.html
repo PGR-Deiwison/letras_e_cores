@@ -482,6 +482,15 @@
                             </div>
                         </div>
                         
+                        <div class="form-group">
+                            <label>No site, mostrar</label>
+                            <select id="prof-site-exibicao">
+                                <option value="turma">Primeiro nome e turma (professor de turma)</option>
+                                <option value="materia">Primeiro nome e matéria (ex.: Inglês, Judô, Ballet)</option>
+                                <option value="oculto">Não mostrar no site</option>
+                            </select>
+                        </div>
+
                         <button type="submit" class="btn btn-primary">Cadastrar Professor</button>
                     </form>
                 </div>
@@ -810,9 +819,9 @@
         
         // Perfis administrativos e as abas que cada um enxerga
         const ABAS_POR_PAPEL = {
-            administrador: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'rematricula', 'ficha', 'secretaria', 'usuarios', 'arquivo-morto'],
-            secretaria: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'rematricula', 'ficha', 'secretaria', 'arquivo-morto'],
-            coordenador: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'ficha', 'secretaria']
+            administrador: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'rematricula', 'ficha', 'secretaria', 'site', 'usuarios', 'arquivo-morto'],
+            secretaria: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'rematricula', 'ficha', 'secretaria', 'site', 'arquivo-morto'],
+            coordenador: ['professores', 'alunos', 'series', 'disciplinas', 'ano-letivo', 'ficha', 'secretaria', 'site']
         };
         const ROTULO_PAPEL = { administrador: 'Administrador', secretaria: 'Secretaria', coordenador: 'Coordenação' };
 
@@ -1400,6 +1409,7 @@
             if (aba === 'rematricula') carregarRematricula();
             if (aba === 'ficha') carregarFicha();
             if (aba === 'arquivo-morto') carregarArquivoMorto();
+            if (aba === 'site') carregarSite();
         }
         
         // ===== FUNÇÕES DE EDIÇÃO MODAL =====
@@ -1436,6 +1446,14 @@
                         <div class="form-group">
                             <label>Endereço</label>
                             <input type="text" id="edit-endereco" class="form-input">
+                        </div>
+                        <div class="form-group">
+                            <label>No site, mostrar</label>
+                            <select id="edit-site-exibicao" class="form-input">
+                                <option value="turma">Primeiro nome e turma (professor de turma)</option>
+                                    <option value="materia">Primeiro nome e matéria (ex.: Inglês, Judô, Ballet)</option>
+                                    <option value="oculto">Não mostrar no site</option>
+                            </select>
                         </div>
                         <div class="form-group">
                             <label>Gerenciar Turmas Atuais</label>
@@ -1695,6 +1713,9 @@
                 if (document.getElementById('edit-endereco')) {
                     document.getElementById('edit-endereco').value = item.endereco || '';
                 }
+                if (document.getElementById('edit-site-exibicao')) {
+                    document.getElementById('edit-site-exibicao').value = item.site_exibicao || 'turma';
+                }
                 if (document.getElementById('edit-cpf-responsavel')) {
                     document.getElementById('edit-cpf-responsavel').value = item.cpf_responsavel || '';
                 }
@@ -1752,7 +1773,8 @@
                         cpf: document.getElementById('edit-cpf').value,
                         data_nascimento: document.getElementById('edit-data-nascimento').value,
                         celular: document.getElementById('edit-celular').value,
-                        endereco: document.getElementById('edit-endereco').value
+                        endereco: document.getElementById('edit-endereco').value,
+                        site_exibicao: document.getElementById('edit-site-exibicao').value
                     };
                     break;
                 case 'Aluno':
@@ -2103,6 +2125,7 @@
                 celular: document.getElementById('prof-celular').value,
                 endereco: document.getElementById('prof-endereco').value,
                 foto: document.getElementById('prof-foto').value,
+                site_exibicao: document.getElementById('prof-site-exibicao').value,
                 disciplinas: disciplinas,
                 series: series
             };
@@ -2409,6 +2432,7 @@
     </script>
     <script src="documentos.js"></script>
     <script src="escolar.js"></script>
+    <script src="site-admin.js"></script>
     <script src="olho-senha.js"></script>
     <script src="senha.js"></script>
 </body>

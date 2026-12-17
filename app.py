@@ -92,7 +92,18 @@ def cabecalhos_seguranca(resposta):
         "img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
     if request.path.startswith('/api/'):
-        resposta.headers['Cache-Control'] = 'no-store'
+        if 'Cache-Control' not in resposta.headers:
+            resposta.headers['Cache-Control'] = 'no-store'
+    elif resposta.status_code == 200 and not request.path.startswith('/fotos_alunos/'):
+        # Arquivos do site: fotos ficam guardadas no navegador por 7 dias, CSS/JS por 1 hora;
+        # as páginas sempre conferem se há versão nova (mudanças aparecem na hora).
+        extensao = os.path.splitext(request.path)[1].lower()
+        if extensao in ('.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico'):
+            resposta.headers['Cache-Control'] = 'public, max-age=604800'
+        elif extensao in ('.css', '.js'):
+            resposta.headers['Cache-Control'] = 'public, max-age=3600'
+        else:
+            resposta.headers['Cache-Control'] = 'no-cache'
     if config.PRODUCTION:
         resposta.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
     return resposta
@@ -327,6 +338,8 @@ def tratar_erro_negocio(e):
 
 @app.errorhandler(HTTPException)
 def tratar_http(e):
+    if e.code == 404 and _e_pagina_do_site():
+        return pagina_nao_encontrada()
     mensagens = {404: 'Rota não encontrada', 405: 'Método não permitido',
                  413: 'Requisição muito grande', 429: 'Muitas requisições'}
     return erro(mensagens.get(e.code, e.description), e.code)
@@ -353,13 +366,50 @@ def tela_login():
     return send_from_directory(BASE_DIR, 'login.html')
 
 
+# Páginas públicas do site, na ordem do menu (usadas no sitemap.xml)
+PAGINAS_SITE = ('', 'sobre.html', 'galeria.html', 'eventos.html', 'equipe.html', 'contato.html')
+
+
+def _e_pagina_do_site():
+    """Endereços fora da API e das fotos protegidas: quem abre é uma pessoa no navegador."""
+    return not request.path.startswith(('/api/', '/fotos_alunos/'))
+
+
+def pagina_nao_encontrada():
+    resposta = send_from_directory(BASE_DIR, '404.html')
+    resposta.status_code = 404
+    return resposta
+
+
+@app.route('/robots.txt')
+def robots_txt():
+    corpo = ('User-agent: *\n'
+             'Disallow: /api/\n'
+             'Disallow: /login.html\n'
+             'Disallow: /painel-admin.html\n'
+             'Disallow: /aluno-dashboard.html\n'
+             'Disallow: /diario.html\n'
+             'Disallow: /agenda.html\n'
+             'Disallow: /documento.html\n'
+             f'Sitemap: {request.url_root}sitemap.xml\n')
+    return Response(corpo, mimetype='text/plain')
+
+
+@app.route('/sitemap.xml')
+def sitemap_xml():
+    urls = ''.join(f'  <url><loc>{request.url_root}{pagina}</loc></url>\n' for pagina in PAGINAS_SITE)
+    corpo = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls + '</urlset>\n')
+    return Response(corpo, mimetype='application/xml')
+
+
 @app.route('/<path:filename>')
 def servir_arquivo_estatico(filename):
     partes = filename.replace('\\', '/').split('/')
     extensao = os.path.splitext(filename)[1].lower()
     if (extensao not in EXTENSOES_PUBLICAS or any(p.startswith('.') for p in partes)
             or (len(partes) > 1 and partes[0] != 'imagens')):
-        return erro('Arquivo não encontrado', 404)
+        return pagina_nao_encontrada() if _e_pagina_do_site() else erro('Rota não encontrada', 404)
     return send_from_directory(BASE_DIR, filename)
 
 

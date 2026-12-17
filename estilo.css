@@ -2300,3 +2300,448 @@ footer a:hover {
 .link-voltar:hover { text-decoration: underline; }
 
 .link-voltar, .btn-olho { box-shadow: none !important; }
+
+/* ==========================================================================
+   SITE PÚBLICO (index, sobre, galeria, eventos, equipe, contato, 404)
+   Tudo aqui vale só para páginas com <body class="site-publico">.
+   ========================================================================== */
+
+.site-publico .pular-conteudo {
+    position: absolute;
+    left: -9999px;
+    top: 0;
+    z-index: 1000;
+    background: #2c5530;
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 0 0 8px 0;
+}
+
+.site-publico .pular-conteudo:focus {
+    left: 0;
+}
+
+.site-publico a:focus-visible,
+.site-publico button:focus-visible {
+    outline: 3px solid #f4b400;
+    outline-offset: 2px;
+}
+
+/* Cabeçalho */
+.site-publico .topo {
+    padding: 16px 40px;
+    gap: 20px;
+}
+
+.site-publico .marca {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    color: #fff;
+    text-decoration: none;
+    flex: 1;
+    position: relative;
+}
+
+.site-publico .topo .logo {
+    height: 110px;
+    width: auto;
+}
+
+.site-publico .marca-nome {
+    font-size: 2.8rem;
+    font-weight: 700;
+    line-height: 1.15;
+    text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+    letter-spacing: 1px;
+    text-align: center;
+}
+
+.site-publico .menu-botao {
+    display: none;
+}
+
+/* Menu */
+.site-publico .menu-site {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 10px;
+    padding: 12px 10px;
+}
+
+.site-publico .menu-site a {
+    margin: 0;
+    padding: 9px 20px;
+}
+
+.site-publico .menu-site a:hover {
+    transform: none;
+}
+
+.site-publico .menu-site a[aria-current="page"] {
+    background: #e8f5ea;
+    box-shadow: inset 0 -3px 0 #4a7c59;
+}
+
+/* Sem o efeito de "pular" das caixas e listas */
+.site-publico section:hover,
+.site-publico li:hover,
+.site-publico .membro-card:hover,
+.site-publico .evento-card:hover,
+.site-publico .info-card:hover,
+.site-publico .atividade-item:hover {
+    transform: none;
+}
+
+.site-publico main {
+    display: block;
+    padding: 0 10px;
+}
+
+.site-publico h1 {
+    color: #2c5530;
+}
+
+#sobre h1 {
+    font-size: 2.2rem;
+    margin-bottom: 25px;
+    font-weight: 600;
+}
+
+/* Botões */
+.site-publico .botao {
+    display: inline-block;
+    padding: 14px 28px;
+    border-radius: 30px;
+    font-weight: 700;
+    font-size: 1.05rem;
+    text-decoration: none;
+    text-align: center;
+    transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.site-publico .botao-principal {
+    background: #1f7a3a;
+    color: #fff;
+    box-shadow: 0 6px 18px rgba(31, 122, 58, 0.3);
+}
+
+.site-publico .botao-principal:hover {
+    background: #17602d;
+}
+
+.site-publico .botao-secundario {
+    background: #fff;
+    color: #2c5530;
+    border: 2px solid #4a7c59;
+}
+
+.site-publico .botao-secundario:hover {
+    background: #e8f5ea;
+}
+
+.site-publico .botao-pequeno {
+    padding: 8px 18px;
+    font-size: 0.95rem;
+    margin-top: 8px;
+}
+
+/* Destaque da página inicial */
+.site-publico #principal.hero {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 40px;
+    align-items: center;
+    text-align: left;
+    padding: 50px;
+}
+
+.site-publico #principal.hero h1 {
+    font-size: 3rem;
+    text-align: left;
+}
+
+.site-publico #principal.hero p {
+    margin: 0 0 28px;
+}
+
+.site-publico .hero-botoes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.site-publico .hero-foto img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    border-radius: 18px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
+    display: block;
+}
+
+.site-publico .chamada {
+    text-align: center;
+    background: linear-gradient(135deg, #f8fffe 0%, #e8f5ea 100%);
+}
+
+.site-publico .chamada h1,
+.site-publico .chamada h2 {
+    display: inline-block;
+}
+
+.site-publico .chamada h2::after {
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+.site-publico .chamada p {
+    margin: 0 auto 22px;
+    max-width: 640px;
+}
+
+/* Galeria */
+.site-publico .galeria-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 20px;
+}
+
+.site-publico .galeria-item {
+    height: auto;
+    margin: 0;
+    background: #fff;
+}
+
+.site-publico .galeria-item:hover {
+    transform: none;
+}
+
+.site-publico .galeria-item:hover img {
+    transform: none;
+}
+
+.site-publico .galeria-link {
+    display: block;
+    cursor: zoom-in;
+}
+
+.site-publico .galeria-item img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+}
+
+.site-publico .galeria-item figcaption {
+    padding: 10px 14px;
+    font-weight: 600;
+    color: #2c5530;
+}
+
+.site-publico .foto-ampliada {
+    margin: auto;
+    border: none;
+    padding: 0;
+    background: transparent;
+    max-width: 95vw;
+    max-height: 92vh;
+}
+
+.site-publico .foto-ampliada::backdrop {
+    background: rgba(0, 0, 0, 0.85);
+}
+
+.site-publico .foto-ampliada img {
+    display: block;
+    max-width: 95vw;
+    max-height: 85vh;
+    border-radius: 10px;
+}
+
+.site-publico .foto-ampliada p {
+    color: #fff;
+    text-align: center;
+    margin-top: 8px;
+}
+
+.site-publico .foto-ampliada button {
+    position: fixed;
+    top: 12px;
+    right: 16px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: none;
+    background: #fff;
+    font-size: 1.6rem;
+    line-height: 1;
+    color: #222;
+    padding: 0;
+    cursor: pointer;
+}
+
+/* Botão flutuante do WhatsApp (canto inferior direito; o crédito do rodapé fica centralizado) */
+.site-publico .whatsapp-flutuante {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 900;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #1f7a3a;
+    color: #fff;
+    text-decoration: none;
+    font-weight: 700;
+    padding: 12px 18px;
+    border-radius: 40px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+.site-publico .whatsapp-flutuante:hover {
+    background: #17602d;
+}
+
+.site-publico footer {
+    padding-bottom: 90px;
+}
+
+.site-publico .info-card a[href^="tel:"] {
+    color: #2c5530;
+    font-weight: 600;
+}
+
+.site-publico footer a[href^="tel:"] {
+    padding: 0;
+}
+
+/* Tablet e celular */
+@media (max-width: 899px) {
+    .site-publico #principal.hero {
+        grid-template-columns: 1fr;
+        text-align: center;
+        padding: 24px;
+        gap: 24px;
+    }
+
+    .site-publico .hero-foto {
+        order: -1;
+    }
+
+    .site-publico #principal.hero h1 {
+        font-size: 2.1rem;
+        text-align: center;
+    }
+
+    .site-publico .hero-botoes {
+        justify-content: center;
+    }
+}
+
+@media (max-width: 767px) {
+    .site-publico .topo {
+        padding: 10px 14px;
+        justify-content: space-between;
+    }
+
+    .site-publico .marca {
+        justify-content: flex-start;
+        gap: 10px;
+    }
+
+    .site-publico .topo .logo {
+        height: 52px;
+    }
+
+    .site-publico .marca-nome {
+        font-size: 1.05rem;
+        letter-spacing: 0;
+        text-align: left;
+    }
+
+    .site-publico .menu-botao {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 5px;
+        width: 46px;
+        height: 46px;
+        padding: 10px;
+        background: rgba(255, 255, 255, 0.15);
+        border: 1px solid rgba(255, 255, 255, 0.5);
+        border-radius: 10px;
+        cursor: pointer;
+        position: relative;
+        flex-shrink: 0;
+    }
+
+    .site-publico .menu-botao span {
+        display: block;
+        height: 3px;
+        background: #fff;
+        border-radius: 2px;
+    }
+
+    /* Sem JavaScript o menu fica sempre visível; com JavaScript, abre e fecha pelo botão */
+    .site-publico.js .menu-site {
+        display: none;
+    }
+
+    .site-publico.js .menu-site.aberto {
+        display: flex;
+    }
+
+    .site-publico .menu-site {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+        padding: 8px 12px 12px;
+    }
+
+    .site-publico .menu-site a {
+        display: block;
+        padding: 12px 16px;
+        border-radius: 10px;
+        font-size: 1.05rem;
+        text-align: left;
+    }
+
+    .site-publico .menu-site .btn-professor {
+        text-align: center;
+        margin-top: 4px;
+    }
+
+    .site-publico main {
+        padding: 0;
+    }
+
+    .site-publico .galeria-grid {
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        padding: 0;
+    }
+
+    .site-publico .galeria-item {
+        height: auto;
+    }
+
+    .site-publico .galeria-item figcaption {
+        padding: 6px 8px;
+        font-size: 0.85rem;
+    }
+
+    .site-publico .whatsapp-flutuante {
+        padding: 14px;
+        right: 14px;
+        bottom: 14px;
+    }
+
+    .site-publico .whatsapp-flutuante span {
+        display: none;
+    }
+}

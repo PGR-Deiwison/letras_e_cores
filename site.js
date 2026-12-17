@@ -91,6 +91,48 @@
         }
     }
 
+    // Menu do celular: o botão ☰ abre e fecha a lista de páginas
+    function iniciarMenu() {
+        document.body.classList.add('js');
+        const botao = document.querySelector('.menu-botao');
+        const menu = document.getElementById('menu-principal');
+        if (!botao || !menu) return;
+        const alternar = abrir => {
+            menu.classList.toggle('aberto', abrir);
+            botao.setAttribute('aria-expanded', String(abrir));
+            botao.setAttribute('aria-label', abrir ? 'Fechar menu' : 'Abrir menu');
+        };
+        botao.addEventListener('click', () => alternar(!menu.classList.contains('aberto')));
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') alternar(false); });
+    }
+
+    // Galeria: toca na foto e ela abre grande na mesma página
+    function iniciarGaleria() {
+        const links = document.querySelectorAll('.galeria-link');
+        if (!links.length || typeof HTMLDialogElement === 'undefined') return;
+        const janela = el('dialog', 'foto-ampliada');
+        const fechar = el('button', null, '×');
+        fechar.type = 'button';
+        fechar.setAttribute('aria-label', 'Fechar foto');
+        const imagem = el('img');
+        const legenda = el('p');
+        janela.append(fechar, imagem, legenda);
+        document.body.appendChild(janela);
+        fechar.addEventListener('click', () => janela.close());
+        janela.addEventListener('click', e => { if (e.target === janela) janela.close(); });
+        links.forEach(link => link.addEventListener('click', e => {
+            e.preventDefault();
+            const miniatura = link.querySelector('img');
+            imagem.src = link.href;
+            imagem.alt = miniatura ? miniatura.alt : '';
+            const figcaption = link.closest('figure') && link.closest('figure').querySelector('figcaption');
+            legenda.textContent = figcaption ? figcaption.textContent : '';
+            janela.showModal();
+        }));
+    }
+
+    iniciarMenu();
+    iniciarGaleria();
     carregarEquipe();
     carregarEventos();
 })();

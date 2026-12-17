@@ -1,76 +1,102 @@
 <!DOCTYPE html>
-<html lang="pt-br">
+<html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Contato - Escola Letras & Cores</title>
-    <link rel="icon" type="image/png" href="imagens/logo.png">
-    <link rel="shortcut icon" type="image/png" href="imagens/logo.png">
-    <link rel="stylesheet" type="text/css" href="estilo.css">
+    <title>Contato e visitas | Centro Educacional Letras & Cores</title>
+    <meta name="description" content="Endereço, WhatsApp e horário de atendimento do Centro Educacional Letras & Cores, Rua Beira Rio, 15, Cruz das Almas, Maceió/AL.">
+    <meta name="theme-color" content="#2c5530">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="pt_BR">
+    <meta property="og:site_name" content="Centro Educacional Letras &amp; Cores">
+    <meta property="og:title" content="Contato e visitas | Centro Educacional Letras & Cores">
+    <meta property="og:description" content="Endereço, WhatsApp e horário de atendimento do Centro Educacional Letras & Cores, Rua Beira Rio, 15, Cruz das Almas, Maceió/AL.">
+    <meta property="og:url" content="https://letras-e-cores.onrender.com/contato.html">
+    <meta property="og:image" content="https://letras-e-cores.onrender.com/imagens/otimizadas/compartilhar.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <link rel="icon" type="image/png" sizes="32x32" href="/imagens/otimizadas/favicon-32.png">
+    <link rel="apple-touch-icon" href="/imagens/otimizadas/apple-touch-icon.png">
+    <link rel="stylesheet" href="/estilo.css">
 </head>
-<body>
-    <header>
-        <div class="topo">
-            <img src="imagens/logo.png" alt="Logo da Escola" class="logo">
-            <h1>Centro Educacional Letras & Cores</h1>
-        </div>
-        <img src="imagens/fundo.jpg" alt="Imagem de Fundo" class="fundo">
+<body class="site-publico">
+    <a class="pular-conteudo" href="#conteudo">Pular para o conteúdo</a>
+    <header class="topo">
+        <a href="/" class="marca">
+            <img src="/imagens/otimizadas/logo-240.webp" srcset="/imagens/otimizadas/logo-240.webp 1x, /imagens/otimizadas/logo-480.webp 2x"
+                 alt="Logotipo do Centro Educacional Letras &amp; Cores" class="logo" width="240" height="146">
+            <span class="marca-nome">Centro Educacional Letras &amp; Cores</span>
+        </a>
+        <button type="button" class="menu-botao" aria-expanded="false" aria-controls="menu-principal" aria-label="Abrir menu">
+            <span></span><span></span><span></span>
+        </button>
     </header>
+    <img src="/imagens/fundo.jpg" alt="" class="fundo" aria-hidden="true">
 
-    <nav>
-        <a href="index.html">Home</a>
-        <a href="sobre.html">Sobre</a>
-        <a href="galeria.html">Galeria</a>
-        <a href="eventos.html">Eventos</a>
-        <a href="equipe.html">Equipe</a>
-        <a href="contato.html">Contato</a>
-        <a href="login.html" class="btn-professor">Acesso</a>
+    <nav id="menu-principal" class="menu-site" aria-label="Menu principal">
+        <a href="/">Início</a>
+        <a href="/sobre.html">Sobre</a>
+        <a href="/galeria.html">Galeria</a>
+        <a href="/eventos.html">Eventos</a>
+        <a href="/equipe.html">Equipe</a>
+        <a href="/contato.html" aria-current="page">Contato</a>
+        <a href="/login.html" class="btn-professor">Acesso</a>
     </nav>
 
-    <section id="contato-principal">
-        <h1>Fale com a gente!</h1>
-        <p>Estamos aqui para esclarecer suas dúvidas e ajudar você a conhecer melhor nossa escola. Entre em contato conosco!</p>
-    </section>
+    <main id="conteudo">
 
-    <section id="contato-info">
-        <h2>Informações de Contato</h2>
-        <div class="info-cards">
-            <div class="info-card">
-                <h3>📍 Endereço</h3>
-                <p>Rua Beira Rio, 15<br>
-                Cruz das Almas - Maceió/AL<br>
-                CEP: 57038-186</p>
-            </div>
-            
-            <div class="info-card">
-                <h3>📞 Telefones</h3>
-                <p>Secretaria e WhatsApp: <a href="https://wa.me/5582993858882" target="_blank" rel="noopener">(82) 99385-8882</a></p>
-            </div>
-            
-            <div class="info-card">
-                <h3>🕒 Horário de Atendimento</h3>
-                <p>Segunda a Sexta: 7h às 18h<br>
-                Sábado: 8h às 12h<br>
-                Domingo: Fechado</p>
-            </div>
-        </div>
-    </section>
+        <section id="contato-principal">
+            <h1>Fale com a gente!</h1>
+            <p>Estamos aqui para esclarecer suas dúvidas e ajudar você a conhecer melhor nossa escola.</p>
+        </section>
 
-    <section id="visita-agendada">
-        <h2>Agende uma Visita</h2>
-        <p>Conheça nossa estrutura, metodologia e converse com nossa equipe pedagógica. Será um prazer recebê-los!</p>
-        <div class="visita-botoes">
-            <a href="https://wa.me/5582993858882" class="botao-visita" target="_blank">WhatsApp</a>
-        </div>
-    </section>
+        <section id="contato-info">
+            <h2>Informações de Contato</h2>
+            <div class="info-cards">
+                <div class="info-card">
+                    <h3>📍 Endereço</h3>
+                    <p>Rua Beira Rio, 15<br>
+                    Cruz das Almas - Maceió/AL<br>
+                    CEP: 57038-186</p>
+                    <p><a class="botao botao-secundario botao-pequeno" href="https://www.google.com/maps/search/?api=1&query=Rua%20Beira%20Rio%2C%2015%20-%20Cruz%20das%20Almas%2C%20Macei%C3%B3%20-%20AL%2C%2057038-186" target="_blank" rel="noopener">Como chegar</a></p>
+                </div>
+
+                <div class="info-card">
+                    <h3>📞 Telefone e WhatsApp</h3>
+                    <p>Secretaria: <a href="tel:+5582993858882">(82) 99385-8882</a></p>
+                    <p><a class="botao botao-principal botao-pequeno" href="https://wa.me/5582993858882?text=Ol%C3%A1%21%20Gostaria%20de%20mais%20informa%C3%A7%C3%B5es%20sobre%20o%20Centro%20Educacional%20Letras%20e%20Cores." target="_blank" rel="noopener">Chamar no WhatsApp</a></p>
+                </div>
+
+                <div class="info-card">
+                    <h3>🕒 Horário de Atendimento</h3>
+                    <p>Segunda a Sexta: 7h às 18h<br>
+                    Sábado: 8h às 12h<br>
+                    Domingo: Fechado</p>
+                </div>
+            </div>
+        </section>
+
+        <section id="visita-agendada" class="chamada">
+            <h2>Agende uma Visita</h2>
+            <p>Conheça nossa estrutura, metodologia e converse com nossa equipe pedagógica. Será um prazer recebê-los!</p>
+            <a class="botao botao-principal" href="https://wa.me/5582993858882?text=Ol%C3%A1%21%20Gostaria%20de%20agendar%20uma%20visita%20ao%20Centro%20Educacional%20Letras%20e%20Cores." target="_blank" rel="noopener">Agendar pelo WhatsApp</a>
+        </section>
+    </main>
 
     <footer>
         <p>&copy; 2026 - Centro Educacional Letras e Cores - Todos os direitos reservados.</p>
-        <p>Rua Beira Rio, 15 - Cruz das Almas - Maceió/AL | (82) 99385-8882</p>
+        <p>Rua Beira Rio, 15 - Cruz das Almas - Maceió/AL | <a href="tel:+5582993858882">(82) 99385-8882</a></p>
         <p>
-            <a href="https://wa.me/5582993858882" target="_blank" rel="noopener">💬 Fale conosco pelo WhatsApp</a>
+            <a href="https://wa.me/5582993858882?text=Ol%C3%A1%21%20Gostaria%20de%20mais%20informa%C3%A7%C3%B5es%20sobre%20o%20Centro%20Educacional%20Letras%20e%20Cores." target="_blank" rel="noopener">💬 Fale conosco pelo WhatsApp</a>
         </p>
         <p style="font-size: 13px;">Desenvolvido por <a href="https://www.evluxdigital.com.br" target="_blank" rel="noopener" style="font-weight: 600;">EVLux Digital</a></p>
     </footer>
+
+    <a class="whatsapp-flutuante" href="https://wa.me/5582993858882?text=Ol%C3%A1%21%20Gostaria%20de%20mais%20informa%C3%A7%C3%B5es%20sobre%20o%20Centro%20Educacional%20Letras%20e%20Cores." target="_blank" rel="noopener" aria-label="Conversar pelo WhatsApp">
+        <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.4.3-.4.8-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.1 5.1 0 0 0 1.1 2.7 11.7 11.7 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.6-.3z"/></svg>
+        <span>WhatsApp</span>
+    </a>
+
+    <script src="/site.js"></script>
 </body>
 </html>

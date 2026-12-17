@@ -725,6 +725,12 @@
                                 </select>
                             </div>
                         </div>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label>Celular (para recuperar a senha por SMS)</label>
+                                <input type="tel" id="usr-celular" maxlength="30" placeholder="(82) 99999-9999" autocomplete="tel">
+                            </div>
+                        </div>
                         <button type="submit" class="btn btn-primary">Cadastrar Usuário</button>
                     </form>
                 </div>
@@ -950,6 +956,8 @@
             const linhas = usuarios.map(u => `<tr>
                 <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(u.nome)}</td>
                 <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(u.email)}</td>
+                <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(u.celular || '—')}
+                    <button class="btn btn-secondary" style="padding: 3px 8px; margin-left: 6px;" title="Alterar celular" onclick="alterarCelularUsuario(${Number(u.id)}, ${escaparHtml(JSON.stringify(u.celular || ''))})">✏️</button></td>
                 <td style="padding: 10px; border: 1px solid #ddd;">${escaparHtml(ROTULO_PAPEL[u.papel] || u.papel)}</td>
                 <td style="padding: 10px; border: 1px solid #ddd;">${u.ativo ? 'Ativo' : 'Desativado'}</td>
                 <td style="padding: 10px; border: 1px solid #ddd;">${u.id === meuId ? '<em>(você)</em>' : `
@@ -959,6 +967,7 @@
             alvo.innerHTML = `<table style="width: 100%; border-collapse: collapse;"><thead><tr style="background: #f0f0f0;">
                 <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Nome</th>
                 <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Email</th>
+                <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Celular</th>
                 <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Perfil</th>
                 <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Situação</th>
                 <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Ações</th></tr></thead><tbody>${linhas}</tbody></table>`;
@@ -972,7 +981,8 @@
                     nome: document.getElementById('usr-nome').value.trim(),
                     email: document.getElementById('usr-email').value.trim(),
                     senha: document.getElementById('usr-senha').value,
-                    papel: document.getElementById('usr-papel').value
+                    papel: document.getElementById('usr-papel').value,
+                    celular: document.getElementById('usr-celular').value.trim()
                 })
             });
             const resultado = await response.json();
@@ -985,6 +995,17 @@
             }
         }
         
+        async function alterarCelularUsuario(id, atual) {
+            const celular = prompt('Celular com DDD (usado para receber o código de recuperação de senha por SMS).\nDeixe vazio para remover.', atual || '');
+            if (celular === null) return;
+            const response = await fetchComToken(`${API_URL}/usuarios/${id}`, {
+                method: 'PUT',
+                body: JSON.stringify({ celular: celular.trim() })
+            });
+            if (!response.ok) alert('❌ ' + ((await response.json()).erro || 'Erro ao salvar o celular'));
+            carregarUsuarios();
+        }
+
         async function alternarUsuario(id, ativo) {
             const response = await fetchComToken(`${API_URL}/usuarios/${id}`, {
                 method: 'PUT',
@@ -2388,6 +2409,7 @@
     </script>
     <script src="documentos.js"></script>
     <script src="escolar.js"></script>
+    <script src="olho-senha.js"></script>
     <script src="senha.js"></script>
 </body>
 </html>

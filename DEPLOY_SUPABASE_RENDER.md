@@ -37,6 +37,30 @@ No serviço web, em **Environment**, defina:
 
 Para gerar as chaves: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 
+### Recuperação de senha ("Esqueceu sua senha?")
+
+Cada opção aparece ativa na tela de acesso só quando suas variáveis estão preenchidas.
+
+| Variável | Valor |
+|---|---|
+| `SMTP_HOST`, `SMTP_PORTA` | servidor de email. Gmail: `smtp.gmail.com` e `587`. Email da HostGator: `mail.seudominio.com.br` e `465` |
+| `SMTP_USUARIO`, `SMTP_SENHA` | a conta que envia. No Gmail, use uma *senha de app* (myaccount.google.com/apppasswords), não a senha normal |
+| `SMTP_REMETENTE` | opcional, ex.: `Letras e Cores <escola@gmail.com>` |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_NUMERO` | SMS pela Twilio (serviço pago por mensagem) |
+
+O celular de cada usuário da equipe é cadastrado em **🔐 Usuários** no painel; o dos professores, no
+cadastro do professor; o dos alunos é o telefone do responsável.
+
+### Não consigo entrar como administrador
+
+`ADMIN_EMAIL` e `ADMIN_PASSWORD` só criam o administrador **na primeira vez** que o sistema sobe com um
+banco vazio. Trocar essas variáveis depois não muda a senha gravada no banco. Para recuperar o acesso:
+
+1. Em **Environment**, confira `ADMIN_EMAIL` e `ADMIN_PASSWORD` e acrescente `ADMIN_REDEFINIR_SENHA` = `sim`.
+2. Salve (o Render reinicia o serviço). A conta `ADMIN_EMAIL` volta a ser administrador ativo com a senha
+   `ADMIN_PASSWORD` (é criada se não existir) e os bloqueios por tentativas erradas são apagados.
+3. Entre no sistema e **apague** `ADMIN_REDEFINIR_SENHA`; senão a senha volta a ser essa a cada reinício.
+
 Em **Settings**:
 
 - **Build Command:** `pip install -r requirements.txt`

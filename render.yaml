@@ -28,3 +28,19 @@ services:
         sync: false
       - key: ADMIN_PASSWORD     # só cria o primeiro administrador; mínimo 8 caracteres
         sync: false
+      # Recuperação de senha por email (opcional). Ex.: Gmail com "senha de app".
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORTA
+        sync: false
+      - key: SMTP_USUARIO
+        sync: false
+      - key: SMTP_SENHA
+        sync: false
+      # Recuperação de senha por SMS (opcional, Twilio).
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_NUMERO
+        sync: false

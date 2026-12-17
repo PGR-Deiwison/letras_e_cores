@@ -7,7 +7,10 @@ coordenador (parte pedagógica: notas, faltas, atividades), professor e aluno.
 
 import base64
 import binascii
+import hashlib
+import hmac
 import logging
+import secrets
 import os
 import re
 import uuid
@@ -24,6 +27,7 @@ import config
 from banco_dados import BancoDados, ErroNegocio, ErroPendencias, PAPEIS_STAFF, validar_senha
 from calendario import eh_dia_util, feriados_nacionais  # noqa: F401
 from academico import PARENTESCOS
+import envio
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -64,6 +68,15 @@ try:
     db.garantir_administrador_inicial(config.ADMIN_EMAIL, config.ADMIN_PASSWORD)
 except ErroNegocio:
     pass  # outro worker criou o administrador ao mesmo tempo
+if config.ADMIN_REDEFINIR_SENHA:
+    try:
+        _admin_id = db.redefinir_administrador(config.ADMIN_EMAIL, config.ADMIN_PASSWORD)
+        db.registrar_auditoria('sistema', None, 'redefinir_admin', 'usuarios', _admin_id,
+                               'ADMIN_REDEFINIR_SENHA no ambiente', '')
+        log.warning('Senha do administrador %s redefinida por ADMIN_REDEFINIR_SENHA. '
+                    'Apague essa variável no Render depois de entrar.', config.ADMIN_EMAIL)
+    except Exception:  # outro worker pode estar fazendo o mesmo; o app sobe de qualquer jeito
+        log.exception('Não foi possível redefinir o administrador')
 
 
 @app.after_request
@@ -455,6 +468,112 @@ def login():
     return jsonify(resposta), 200
 
 
+# ===== RECUPERAÇÃO DE SENHA ("Esqueceu sua senha?") =====
+
+_RESPOSTA_RECUPERACAO = {
+    'email': 'Se os dados estiverem cadastrados, enviamos um código para o email da conta.',
+    'celular': 'Se os dados estiverem cadastrados, enviamos um código por SMS para o celular da conta.',
+}
+
+
+def _hash_codigo(tipo, usuario_id, codigo):
+    mensagem = f'{tipo}:{usuario_id}:{codigo}'.encode()
+    return hmac.new(config.SECRET_KEY.encode(), mensagem, hashlib.sha256).hexdigest()
+
+
+def _identificacao_recuperacao(dados):
+    tipo = texto(dados, 'tipo_usuario', 30).lower()
+    tipo = 'administrador' if tipo == 'admin' else tipo
+    if tipo not in TODOS:
+        raise ErroNegocio('Tipo de usuário inválido')
+    if tipo == 'aluno':
+        identificador = texto(dados, 'matricula', 30, obrigatorio=True, rotulo='Matrícula')
+    else:
+        identificador = texto(dados, 'email', 150, obrigatorio=True, rotulo='Email').lower()
+    return tipo, identificador
+
+
+@app.route('/api/recuperar-senha/canais', methods=['GET'])
+def canais_recuperacao():
+    return jsonify(envio.canais_disponiveis()), 200
+
+
+@app.route('/api/recuperar-senha/solicitar', methods=['POST'])
+def solicitar_recuperacao():
+    """Envia um código de 6 dígitos. A resposta é a mesma exista ou não a conta."""
+    dados = corpo_json()
+    tipo, identificador = _identificacao_recuperacao(dados)
+    canal = texto(dados, 'canal', 10).lower()
+    if canal not in ('email', 'celular'):
+        return erro('Escolha receber o código por email ou por celular')
+    if not envio.canais_disponiveis()[canal]:
+        return erro('O envio por ' + ('email' if canal == 'email' else 'SMS') +
+                    ' ainda não foi configurado pela escola. Escolha a outra opção ou procure a secretaria.', 503)
+
+    chave = f'recuperar|{request.remote_addr}|{identificador.lower()}'
+    espera = db.segundos_bloqueio_login(chave)
+    if espera:
+        return erro(f'Muitos pedidos. Tente novamente em {espera // 60 + 1} minuto(s)', 429)
+    db.registrar_falha_login(chave, config.RECUPERACAO_MAX_PEDIDOS, config.LOGIN_BLOQUEIO_MINUTOS)
+
+    resposta = {'sucesso': True, 'mensagem': _RESPOSTA_RECUPERACAO[canal]}
+    conta = db.conta_para_recuperacao(tipo, identificador)
+    destino = conta and (conta['email'] if canal == 'email' else conta['celular'])
+    if not conta or not destino or (canal == 'celular' and not envio.celular_e164(destino)):
+        db.registrar_auditoria(tipo, conta and conta['id'], 'recuperar_senha_sem_destino', canal,
+                               identificador[:60], '', request.remote_addr or '')
+        return jsonify(resposta), 200
+
+    codigo = f'{secrets.randbelow(10 ** 6):06d}'
+    db.criar_codigo_recuperacao(conta['tipo'], conta['id'], canal,
+                                _hash_codigo(conta['tipo'], conta['id'], codigo),
+                                config.RECUPERACAO_CODIGO_MINUTOS)
+    texto_msg = (f'Letras e Cores: seu código para criar uma nova senha é {codigo}. '
+                 f'Ele vale por {config.RECUPERACAO_CODIGO_MINUTOS} minutos. '
+                 'Se não foi você que pediu, ignore esta mensagem.')
+    try:
+        if canal == 'email':
+            envio.enviar_email(destino, 'Código para redefinir sua senha - Letras e Cores',
+                               f'Olá, {conta["nome"]}.\n\n{texto_msg}\n')
+        else:
+            envio.enviar_sms(destino, texto_msg)
+    except envio.ErroEnvio as e:
+        log.error('Recuperação de senha: %s', e)
+        return erro('Não foi possível enviar o código agora. Tente a outra opção ou procure a secretaria.', 502)
+    db.registrar_auditoria(conta['tipo'], conta['id'], 'recuperar_senha_codigo', canal, None, '',
+                           request.remote_addr or '')
+    return jsonify(resposta), 200
+
+
+@app.route('/api/recuperar-senha/confirmar', methods=['POST'])
+def confirmar_recuperacao():
+    dados = corpo_json()
+    tipo, identificador = _identificacao_recuperacao(dados)
+    codigo = re.sub(r'\D', '', texto(dados, 'codigo', 20))
+    nova = texto(dados, 'nova_senha', 128)
+    mensagem = validar_senha(nova, config.SENHA_MIN_LENGTH_ALUNO if tipo == 'aluno' else config.SENHA_MIN_LENGTH)
+    if mensagem:
+        return erro(mensagem)
+
+    chave = f'codigo|{request.remote_addr}|{identificador.lower()}'
+    espera = db.segundos_bloqueio_login(chave)
+    if espera:
+        return erro(f'Muitas tentativas. Tente novamente em {espera // 60 + 1} minuto(s)', 429)
+
+    conta = db.conta_para_recuperacao(tipo, identificador)
+    if not conta or len(codigo) != 6 or not db.redefinir_senha_com_codigo(
+            conta['tipo'], conta['id'], _hash_codigo(conta['tipo'], conta['id'], codigo), nova,
+            config.RECUPERACAO_MAX_TENTATIVAS):
+        db.registrar_falha_login(chave, config.LOGIN_MAX_FALHAS, config.LOGIN_BLOQUEIO_MINUTOS)
+        return erro('Código inválido ou expirado. Peça um novo código.', 400)
+
+    db.limpar_falhas_login(chave)
+    db.limpar_falhas_login(f'{request.remote_addr}|{tipo}|{identificador.lower()}')
+    db.registrar_auditoria(conta['tipo'], conta['id'], 'recuperar_senha_ok', '', None, '',
+                           request.remote_addr or '')
+    return jsonify({'sucesso': True, 'mensagem': 'Senha alterada. Entre com a nova senha.'}), 200
+
+
 @app.route('/api/logout', methods=['POST'])
 @jwt_required()
 def logout():
@@ -516,6 +635,16 @@ def _dados_usuario(dados, criacao):
     return nome, email, senha, papel
 
 
+def _celular(dados):
+    """Celular opcional (usado na recuperação de senha por SMS). None = não veio no pedido."""
+    if 'celular' not in dados:
+        return None
+    celular = texto(dados, 'celular', 30)
+    if celular and not envio.celular_e164(celular):
+        raise ErroNegocio('Celular inválido. Use DDD + número, ex.: (82) 99999-9999')
+    return celular
+
+
 @app.route('/api/usuarios', methods=['GET'])
 @requer_papel(*ADMIN)
 def listar_usuarios():
@@ -525,8 +654,9 @@ def listar_usuarios():
 @app.route('/api/usuarios', methods=['POST'])
 @requer_papel(*ADMIN)
 def criar_usuario():
-    nome, email, senha, papel = _dados_usuario(corpo_json(), criacao=True)
-    novo_id = db.criar_usuario(nome, email, senha, papel)
+    dados = corpo_json()
+    nome, email, senha, papel = _dados_usuario(dados, criacao=True)
+    novo_id = db.criar_usuario(nome, email, senha, papel, _celular(dados) or '')
     auditar('criar_usuario', 'usuarios', novo_id, papel)
     return jsonify({'sucesso': True, 'id': novo_id, 'mensagem': f'Usuário {nome} criado'}), 201
 
@@ -540,7 +670,7 @@ def editar_usuario(usuario_id):
     if usuario_id == g.usuario['id'] and (ativo is False or (papel and papel != 'administrador')):
         return erro('Você não pode desativar ou rebaixar a própria conta')
     if not db.atualizar_usuario(usuario_id, nome, email, senha, papel,
-                                None if ativo is None else booleano(ativo)):
+                                None if ativo is None else booleano(ativo), _celular(dados)):
         return erro('Usuário não encontrado ou nada para alterar', 404)
     auditar('editar_usuario', 'usuarios', usuario_id)
     return jsonify({'sucesso': True, 'mensagem': 'Usuário atualizado'}), 200
